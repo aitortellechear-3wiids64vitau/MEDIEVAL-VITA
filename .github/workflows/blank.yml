@@ -1,0 +1,6 @@
+git init
+git add .
+git commit -m "Reino de Bolsillo 3D Multijugador"
+git branch -M main
+git remote add origin https://github.com/TU_USUARIO/reino-de-bolsillo.git
+git push -u origin main
