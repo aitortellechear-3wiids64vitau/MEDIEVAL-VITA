@@ -49,7 +49,7 @@ struct VitaAudioEngine {
   void start() {
     if (running.load()) return;
     port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, GRAIN, SAMPLE_RATE,
-                               SCE_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+                               SCE_AUDIO_OUT_MODE_STEREO);
     if (port < 0) return;
     running.store(true);
     VitaAudioEngine* selfPtr = this;
