@@ -1048,13 +1048,13 @@
               <button id="btn-close-github" class="aoe-btn" type="button">Cerrar</button>
             </div>
             <p class="modal-text">
-              <strong>Modo automático (recomendado):</strong> Sube el proyecto a GitHub (arrastrando archivos en la web o con Git) y activa
-              <strong>Settings → Pages → Source: GitHub Actions</strong>. El flujo <code>deploy.yml</code> compila sin requerir
-              <code>package-lock.json</code>, publica en Pages y genera un <code>.zip</code> descargable.
+              <strong>PS Vita nativo (.vpk):</strong> El código C++ en <code>vita/</code> se compila solo en GitHub con
+              <code>build-vita-vpk.yml</code> (VitaSDK). Descarga <strong>ReinoDeBolsillo.vpk</strong> desde
+              <strong>Releases → vpk-latest</strong> o <strong>Actions → Artifacts</strong> e instálalo con VitaShell.
             </p>
             <p class="modal-text">
-              <strong>Modo 1 solo archivo (cero compilación):</strong> Descarga <code>index.html</code> abajo, súbelo a cualquier repo y activa
-              <em>Pages → Deploy from branch</em>. ¡Funciona directo sin Node ni Vite!
+              <strong>Versión Web:</strong> Activa <strong>Settings → Pages → Source: GitHub Actions</strong> para publicar
+              automáticamente con <code>deploy.yml</code>, o usa el botón de abajo para bajar <code>index.html</code> único.
             </p>
             <pre id="git-cmd-box" class="code-box">git init
 git add .

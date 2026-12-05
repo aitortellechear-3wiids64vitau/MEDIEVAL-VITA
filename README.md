@@ -1,21 +1,35 @@
-# Reino de Bolsillo — Constructor Medieval 3D (Target PS Vita 960×544)
+# Reino de Bolsillo — Constructor Medieval 3D (PS Vita Nativo + Web 960×544)
 
-Prototipo jugable de construcción de ciudades medievales en 3D con **Three.js**, mundo natural de **384×384** con ríos, lagos, cordilleras nevadas, desierto y bosques silvestres, **modo Rey a caballo** con colisiones físicas, **Panel Táctil Trasero de PS Vita**, audio ambiental medieval + SFX y **salas privadas multijugador**.
+Juego de construcción de ciudades medievales en 3D con mundo natural de **384×384** (ríos, lagos, cordilleras nevadas, desierto y bosques silvestres), **modo Rey a caballo** con colisiones físicas, **Panel Táctil Trasero de PS Vita** y música ambiental medieval D-Dorian + SFX.
 
-## Cómo compilar y jugar en GitHub en 2 minutos
+Incluye **dos versiones completas**:
+1. **Juego nativo PS Vita (`.vpk` en `/vita/`)**: C++17 puro con VitaSDK (`SceDisplay`, `SceCtrl`, `SceTouch` frontal/trasero, `SceAudioOut`, guardado en `ux0:data/ReinoDeBolsillo/reino.bin`). No requiere `libshacccg.suprx`.
+2. **Prototipo Web 3D (`index.html`)**: Versión Three.js con salas privadas multijugador y compatibilidad navegador/móvil.
+
+## Descargar o Compilar el `.vpk` de PS Vita en GitHub
+
+### Opción Automática (GitHub Actions + Releases)
+1. Sube este proyecto a tu repositorio en GitHub (`main` o `master`).
+2. GitHub ejecutará automáticamente `.github/workflows/build-vita-vpk.yml` usando `vitasdk/vitasdk:latest`.
+3. Descarga **`ReinoDeBolsillo.vpk`** directamente desde:
+   - La sección **Releases → `vpk-latest`** de tu repositorio, o
+   - La pestaña **Actions → Compilar PS Vita VPK → Artifacts → `ReinoDeBolsillo-PSVita-VPK`**.
+4. Copia `ReinoDeBolsillo.vpk` a `ux0:` en tu PS Vita e instálalo con **VitaShell**.
+
+### Compilación local del `.vpk` (con VitaSDK instalado)
+```bash
+cmake -S vita -B build-vita -DCMAKE_BUILD_TYPE=Release
+cmake --build build-vita -j
+```
+El paquete instalable quedará generado en `build-vita/ReinoDeBolsillo.vpk`.
+
+## Cómo compilar la versión Web en GitHub
 
 ### Opción 1 — Automático con GitHub Actions (sin instalar nada en tu PC)
-1. Crea un repositorio nuevo en GitHub y sube todos los archivos del proyecto (arrastrando la carpeta en la web de GitHub o haciendo `git push` a `main` o `master`).
-2. Ve a **Settings → Pages → Build and deployment → Source** y selecciona **GitHub Actions**.
-3. En la pestaña **Actions**, GitHub ejecutará `.github/workflows/deploy.yml` automáticamente:
-   - Compilará el juego con `npm run build` (funciona aunque no exista `package-lock.json`).
-   - Publicará la web lista para jugar en tu enlace de **GitHub Pages**.
-   - Adjuntará el paquete compilado **`reino-de-bolsillo-dist`** para descargarlo en `.zip` si quieres alojarlo en otro servidor.
+1. En **Settings → Pages → Build and deployment → Source**, selecciona **GitHub Actions**.
+2. El workflow `.github/workflows/deploy.yml` compila con `npm run build`, publica en **GitHub Pages** y guarda el `.zip` en **Artifacts → `reino-de-bolsillo-dist`**.
 
-### Opción 2 — Sin compilación (1 solo archivo)
-`index.html` es completamente autocontenido (usa Three.js vía CDN). Si activas **Settings → Pages → Deploy from a branch (`main` / `root`)**, o si subes únicamente `index.html`, funciona directamente sin ejecutar Node ni Vite.
-
-### Opción 3 — Compilación local en 2 comandos
+### Opción 2 — Compilación local Web
 ```bash
 npm install
 npm run build

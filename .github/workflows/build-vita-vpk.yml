@@ -1,0 +1,60 @@
+name: Compilar PS Vita VPK (VitaSDK)
+
+on:
+  push:
+    branches: ['main', 'master']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-vpk:
+    name: Compilar ReinoDeBolsillo.vpk
+    runs-on: ubuntu-latest
+    container:
+      image: vitasdk/vitasdk:latest
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v6
+
+      - name: Compilar proyecto C++ con VitaSDK
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
+          cmake -S vita -B build-vita -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-vita -j"$(nproc)"
+          ls -lh build-vita/ReinoDeBolsillo.vpk
+
+      - name: Subir VPK a Actions Artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: ReinoDeBolsillo-PSVita-VPK
+          path: build-vita/ReinoDeBolsillo.vpk
+          if-no-files-found: error
+
+  release-vpk:
+    name: Publicar VPK en GitHub Releases
+    runs-on: ubuntu-latest
+    needs: build-vpk
+    permissions:
+      contents: write
+    steps:
+      - name: Descargar VPK compilado
+        uses: actions/download-artifact@v7
+        with:
+          name: ReinoDeBolsillo-PSVita-VPK
+          path: ./vpk-out
+
+      - name: Crear o actualizar Release vpk-latest
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view vpk-latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload vpk-latest ./vpk-out/ReinoDeBolsillo.vpk --clobber --repo "${{ github.repository }}"
+          else
+            gh release create vpk-latest ./vpk-out/ReinoDeBolsillo.vpk \
+              --title "Reino de Bolsillo PS Vita (.vpk)" \
+              --notes "Juego homebrew nativo 3D para PS Vita (960x544, mundo 384x384, Modo Rey a caballo, panel tactil trasero y musica D-Dorian). Instala ReinoDeBolsillo.vpk con VitaShell." \
+              --repo "${{ github.repository }}"
+          fi
