@@ -1,0 +1,6 @@
+{
+  "name": "Reino de Bolsillo — Constructor Medieval 3D",
+  "description": "Prototipo sandbox 3D de construcción de ciudades medievales inspirado en Age of Empires II y optimizado para resolución nativa de PS Vita (960x544).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
