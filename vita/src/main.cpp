@@ -9,6 +9,7 @@
 
 #include "math3d.hpp"
 #include "ui_font.hpp"
+#include "ui_icons.hpp"
 #include "renderer3d.hpp"
 #include "world.hpp"
 #include "models.hpp"
@@ -25,14 +26,15 @@ namespace {
 constexpr int DISPLAY_STRIDE = 960;
 constexpr int FB_PIXELS = DISPLAY_STRIDE * SCREEN_H;
 constexpr size_t FB_BYTES_SINGLE = (size_t)FB_PIXELS * sizeof(uint32_t);
-// Align each framebuffer to 256 KB (0x40000) for CDRAM allocation
 constexpr size_t ALIGN_256K(size_t n) { return (n + 0x3FFFFU) & ~0x3FFFFU; }
 constexpr size_t FB_SLOT_BYTES = ALIGN_256K(FB_BYTES_SINGLE);
 
 constexpr const char* SAVE_DIR = "ux0:data/ReinoDeBolsillo";
 constexpr const char* SAVE_FILE = "ux0:data/ReinoDeBolsillo/reino.bin";
-constexpr uint32_t SAVE_MAGIC = 0x52444256U; // "RDBV"
+constexpr uint32_t SAVE_MAGIC = 0x52444256U;
 constexpr uint32_t SAVE_VER = 1;
+
+constexpr int MINIMAP_SZ = 76;
 
 enum ScreenState : uint8_t {
   STATE_TITLE = 0,
@@ -113,7 +115,6 @@ bool loadWorldFromVita(KingdomWorld& w, float& kingX, float& kingZ, uint8_t& pCo
   }
   sceIoClose(fd);
 
-  // Rebuild house-bound villagers deterministically from houses
   w.villagers.clear();
   for (int gz = 0; gz < WORLD_SIZE; ++gz) {
     for (int gx = 0; gx < WORLD_SIZE; ++gx) {
@@ -126,10 +127,65 @@ bool loadWorldFromVita(KingdomWorld& w, float& kingX, float& kingZ, uint8_t& pCo
   return true;
 }
 
-inline float applyDeadzone(uint8_t raw) {
+inline float applyStickCurve(uint8_t raw) {
   float v = ((float)raw - 128.0f) / 127.0f;
-  if (std::fabs(v) < 0.16f) return 0.0f;
-  return std::clamp(v, -1.0f, 1.0f);
+  if (std::fabs(v) < 0.15f) return 0.0f;
+  // Quadratic curve gives fine tile control near center & fast scroll at edges
+  float mag = (std::fabs(v) - 0.15f) / 0.85f;
+  mag = std::clamp(mag, 0.0f, 1.0f);
+  return (v >= 0.0f ? 1.0f : -1.0f) * (mag * 0.45f + mag * mag * 0.55f);
+}
+
+// Accurate 3D terrain raymarching for Front Touchscreen pointing on hills & valleys
+bool raymarchTerrain(const KingdomWorld& w, const Vec3& org, const Vec3& dir, int& outGx, int& outGz) {
+  if (dir.y > -0.02f) return false;
+  float prevT = 0.5f;
+  for (float t = 1.0f; t < 68.0f; t += 0.45f) {
+    float wx = org.x + dir.x * t;
+    float wy = org.y + dir.y * t;
+    float wz = org.z + dir.z * t;
+    if (wx < 0.0f || wx >= (float)(WORLD_SIZE - 1) || wz < 0.0f || wz >= (float)(WORLD_SIZE - 1)) {
+      prevT = t;
+      continue;
+    }
+    float gh = w.sampleSmoothHeight(wx, wz);
+    if (wy <= gh) {
+      // Binary refine between prevT and t
+      float lo = prevT, hi = t;
+      for (int it = 0; it < 5; ++it) {
+        float mid = 0.5f * (lo + hi);
+        float mx = std::clamp(org.x + dir.x * mid, 0.0f, (float)(WORLD_SIZE - 2));
+        float mz = std::clamp(org.z + dir.z * mid, 0.0f, (float)(WORLD_SIZE - 2));
+        float my = org.y + dir.y * mid;
+        if (my <= w.sampleSmoothHeight(mx, mz)) hi = mid;
+        else lo = mid;
+      }
+      float fx = org.x + dir.x * hi;
+      float fz = org.z + dir.z * hi;
+      outGx = std::clamp((int)std::round(fx), 0, WORLD_SIZE - 1);
+      outGz = std::clamp((int)std::round(fz), 0, WORLD_SIZE - 1);
+      return true;
+    }
+    prevT = t;
+  }
+  return false;
+}
+
+void rebuildMinimapCache(const KingdomWorld& w, uint32_t* outPixels) {
+  for (int my = 0; my < MINIMAP_SZ; ++my) {
+    int gz = (my * WORLD_SIZE) / MINIMAP_SZ;
+    for (int mx = 0; mx < MINIMAP_SZ; ++mx) {
+      int gx = (mx * WORLD_SIZE) / MINIMAP_SZ;
+      TileType tt = (TileType)w.tileType[KingdomWorld::idx(gx, gz)];
+      uint32_t col = rgba(76, 136, 52);
+      if (tt == TILE_WATER) col = rgba(42, 114, 186);
+      else if (tt == TILE_SAND) col = rgba(212, 182, 118);
+      else if (tt == TILE_SNOW) col = rgba(232, 240, 248);
+      else if (tt == TILE_DIRT) col = rgba(138, 102, 66);
+      else if (tt == TILE_COBBLE) col = rgba(146, 148, 154);
+      outPixels[my * MINIMAP_SZ + mx] = col;
+    }
+  }
 }
 
 } // namespace
@@ -144,24 +200,30 @@ int main() {
   sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
   sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START);
 
-  // Allocate CDRAM double framebuffer
+  // Hardware CDRAM double framebuffer
   SceUID fbMemId = sceKernelAllocMemBlock("ReinoFB", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                                           (SceSize)(FB_SLOT_BYTES * 2), nullptr);
   void* fbBase = nullptr;
   sceKernelGetMemBlockBase(fbMemId, &fbBase);
-  uint32_t* fbPtrs[2] = {
+  uint32_t* cdramPtrs[2] = {
     reinterpret_cast<uint32_t*>(fbBase),
     reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(fbBase) + FB_SLOT_BYTES)
   };
   int fbIdx = 0;
 
-  static float zBuffer[SCREEN_W * SCREEN_H];
+  // Cached system-RAM work buffers (eliminates all uncached CDRAM read/write stalls!)
+  alignas(64) static uint32_t sysFB[SCREEN_W * SCREEN_H];
+  alignas(64) static uint32_t turbo3DBuf[(SCREEN_W / 2) * (SCREEN_H / 2)];
+  alignas(64) static uint16_t zBuffer[SCREEN_W * SCREEN_H];
+  static uint32_t minimapCache[MINIMAP_SZ * MINIMAP_SZ];
+
   static KingdomWorld world;
   static Renderer3D renderer;
   static VitaAudioEngine audio;
 
   renderer.init(zBuffer);
   world.generateNaturalWorld(4219U);
+  rebuildMinimapCache(world, minimapCache);
   audio.start();
 
   // Game state
@@ -171,6 +233,7 @@ int main() {
   bool demolishMode = false;
   bool kingMode = false;
   bool horseMounted = false;
+  int resDiv = 1; // 1 = HD 960x544, 2 = Turbo 60fps 480x272
   uint8_t playerColor = 0;
   uint8_t buildRot = 0;
   ToolCategory activeCat = CAT_EDIFICIOS;
@@ -178,8 +241,8 @@ int main() {
 
   float camX = 192.0f, camZ = 192.0f;
   float camYaw = 0.72f;
-  float camPitch = 0.78f; // ~45 deg
-  float camZoom = 14.5f;
+  float camPitch = 0.76f;
+  float camZoom = 13.5f;
 
   float kingX = 192.0f, kingZ = 192.0f;
   float kingYaw = 0.0f;
@@ -187,6 +250,7 @@ int main() {
   float hoofTimer = 0.0f;
 
   int activeCityIdx = 0;
+  int lastPaintGx = -1, lastPaintGz = -1;
   char toastMsg[64] = "";
   float toastTimer = 0.0f;
   auto showToast = [&](const char* msg) {
@@ -203,6 +267,39 @@ int main() {
   std::vector<ToolId> catTools;
   getToolsInCategory(activeCat, catTools);
 
+  auto placeCurrentAt = [&](int gx, int gz, bool allowPaintOnly) {
+    if (allowPaintOnly && (gx == lastPaintGx && gz == lastPaintGz)) return;
+    lastPaintGx = gx;
+    lastPaintGz = gz;
+    if (demolishMode) {
+      if (world.demolishAt(gx, gz)) {
+        audio.triggerSfx(2);
+        if (!allowPaintOnly) showToast("ELEMENTO DEMOLIDO");
+      }
+      return;
+    }
+    bool founded = false;
+    world.applyToolAt(gx, gz, selectedTool, buildRot, playerColor, &founded);
+    if (selectedTool <= TOOL_WATER) {
+      minimapCache[(gz * MINIMAP_SZ / WORLD_SIZE) * MINIMAP_SZ + (gx * MINIMAP_SZ / WORLD_SIZE)] =
+        (selectedTool == TOOL_WATER) ? rgba(42, 114, 186) :
+        (selectedTool == TOOL_SAND)  ? rgba(212, 182, 118) :
+        (selectedTool == TOOL_SNOW)  ? rgba(232, 240, 248) :
+        (selectedTool == TOOL_DIRT)  ? rgba(138, 102, 66) :
+        (selectedTool == TOOL_COBBLE)? rgba(146, 148, 154) : rgba(76, 136, 52);
+    }
+    if (founded) {
+      audio.triggerSfx(4);
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), "CIUDAD FUNDADA: %s", world.cities.back().name);
+      showToast(buf);
+    } else if (selectedTool == TOOL_WATER) {
+      audio.triggerSfx(6);
+    } else {
+      audio.triggerSfx(1);
+    }
+  };
+
   SceCtrlData ctrl{}, prevCtrl{};
   SceTouchData frontTouch{}, backTouch{};
   bool backTouchActive = false;
@@ -212,6 +309,9 @@ int main() {
 
   uint64_t lastTimeUs = sceKernelGetProcessTimeWide();
   float totalTime = 0.0f;
+  float fpsAccum = 0.0f;
+  int fpsFrames = 0;
+  int currentFps = 60;
 
   while (appRunning) {
     uint64_t nowUs = sceKernelGetProcessTimeWide();
@@ -221,6 +321,14 @@ int main() {
     if (dt > 0.06f) dt = 0.06f;
     totalTime += dt;
     if (toastTimer > 0.0f) toastTimer -= dt;
+
+    fpsAccum += dt;
+    ++fpsFrames;
+    if (fpsAccum >= 0.5f) {
+      currentFps = (int)std::round((float)fpsFrames / fpsAccum);
+      fpsAccum = 0.0f;
+      fpsFrames = 0;
+    }
 
     prevCtrl = ctrl;
     sceCtrlPeekBufferPositive(0, &ctrl, 1);
@@ -237,27 +345,34 @@ int main() {
     if (screen == STATE_TITLE) {
       camYaw += dt * 0.16f;
       camPitch = 0.68f;
-      camZoom = 18.0f;
+      camZoom = 16.5f;
 
       bool touchTap = (frontTouch.reportNum > 0 && !frontWasDown);
+      float tx = touchTap ? frontTouch.report[0].x * 0.5f : -1.0f;
+      float ty = touchTap ? frontTouch.report[0].y * 0.5f : -1.0f;
       frontWasDown = (frontTouch.reportNum > 0);
 
-      if (justPressed(SCE_CTRL_CROSS) || touchTap) {
+      bool hitStart  = justPressed(SCE_CTRL_CROSS) || (touchTap && tx >= 270 && tx <= 690 && ty >= 264 && ty <= 308);
+      bool hitLoad   = justPressed(SCE_CTRL_TRIANGLE) || (touchTap && tx >= 270 && tx <= 690 && ty >= 316 && ty <= 354);
+      bool hitSeed   = justPressed(SCE_CTRL_SQUARE) || (touchTap && tx >= 270 && tx <= 690 && ty >= 362 && ty <= 400);
+
+      if (hitStart) {
         audio.triggerSfx(4);
         screen = STATE_PLAYING;
         showToast("REINO INICIADO - PULSA X PARA CONSTRUIR");
-      } else if (justPressed(SCE_CTRL_TRIANGLE)) {
+      } else if (hitLoad) {
         if (loadWorldFromVita(world, kingX, kingZ, playerColor)) {
-          camX = kingX;
-          camZ = kingZ;
+          rebuildMinimapCache(world, minimapCache);
+          camX = kingX; camZ = kingZ;
           audio.triggerSfx(4);
           screen = STATE_PLAYING;
           showToast("PARTIDA CARGADA");
         } else {
           showToast("NO HAY PARTIDA GUARDADA");
         }
-      } else if (justPressed(SCE_CTRL_SQUARE)) {
+      } else if (hitSeed) {
         world.generateNaturalWorld(world.seed + 773U);
+        rebuildMinimapCache(world, minimapCache);
         audio.triggerSfx(3);
         showToast("NUEVO VALLE MEDIEVAL GENERADO");
       }
@@ -268,13 +383,13 @@ int main() {
       frontWasDown = (frontTouch.reportNum > 0);
 
       auto hitMenuBtn = [&](int by) {
-        return touchTap && tx >= 300 && tx <= 660 && ty >= by && ty <= by + 38;
+        return touchTap && tx >= 290 && tx <= 670 && ty >= by && ty <= by + 36;
       };
 
-      if (justPressed(SCE_CTRL_CIRCLE) || justPressed(SCE_CTRL_START) || hitMenuBtn(148)) {
+      if (justPressed(SCE_CTRL_CIRCLE) || justPressed(SCE_CTRL_START) || hitMenuBtn(134)) {
         screen = STATE_PLAYING;
         audio.triggerSfx(3);
-      } else if (justPressed(SCE_CTRL_CROSS) || hitMenuBtn(198)) {
+      } else if (justPressed(SCE_CTRL_CROSS) || hitMenuBtn(180)) {
         if (saveWorldToVita(world, kingX, kingZ, playerColor)) {
           showToast("REINO GUARDADO EN UX0:DATA");
           audio.triggerSfx(4);
@@ -282,61 +397,60 @@ int main() {
           showToast("ERROR AL GUARDAR");
         }
         screen = STATE_PLAYING;
-      } else if (justPressed(SCE_CTRL_TRIANGLE) || hitMenuBtn(248)) {
+      } else if (justPressed(SCE_CTRL_TRIANGLE) || hitMenuBtn(226)) {
         if (loadWorldFromVita(world, kingX, kingZ, playerColor)) {
-          camX = kingX;
-          camZ = kingZ;
+          rebuildMinimapCache(world, minimapCache);
+          camX = kingX; camZ = kingZ;
           showToast("PARTIDA CARGADA");
           audio.triggerSfx(4);
         } else {
           showToast("SIN GUARDADO PREVIO");
         }
         screen = STATE_PLAYING;
-      } else if (justPressed(SCE_CTRL_SQUARE) || hitMenuBtn(298)) {
+      } else if (justPressed(SCE_CTRL_SQUARE) || hitMenuBtn(272)) {
         bool m = !audio.musicEnabled.load();
         audio.musicEnabled.store(m);
         showToast(m ? "MUSICA MEDIEVAL ACTIVADA" : "MUSICA EN PAUSA");
-      } else if (justPressed(SCE_CTRL_SELECT) || hitMenuBtn(348)) {
+      } else if (justPressed(SCE_CTRL_SELECT) || hitMenuBtn(318)) {
         playerColor = (uint8_t)((playerColor + 1) % 6);
         audio.triggerSfx(3);
-        showToast("COLOR DE ESTANDARTE CAMBIADO");
-      } else if (hitMenuBtn(398)) {
+      } else if (justPressed(SCE_CTRL_RTRIGGER) || hitMenuBtn(364)) {
+        resDiv = (resDiv == 1) ? 2 : 1;
+        audio.triggerSfx(3);
+      } else if (hitMenuBtn(410)) {
         world.generateNaturalWorld(world.seed + 1337U);
+        rebuildMinimapCache(world, minimapCache);
         kingX = 192.0f; kingZ = 192.0f;
         camX = 192.0f; camZ = 192.0f;
         audio.triggerSfx(3);
         showToast("NUEVO MUNDO NATURAL");
         screen = STATE_PLAYING;
-      } else if (hitMenuBtn(448)) {
+      } else if (hitMenuBtn(456)) {
         appRunning = false;
       }
     } else {
       // STATE_PLAYING
-      // Right stick: Camera Orbit & Pitch (25..75 deg)
-      float rx = applyDeadzone(ctrl.rx);
-      float ry = applyDeadzone(ctrl.ry);
-      camYaw -= rx * 1.95f * dt;
-      camPitch = std::clamp(camPitch + ry * 1.35f * dt, 0.44f, 1.31f);
+      float rx = applyStickCurve(ctrl.rx);
+      float ry = applyStickCurve(ctrl.ry);
+      camYaw -= rx * 2.1f * dt;
+      camPitch = std::clamp(camPitch + ry * 1.4f * dt, 0.44f, 1.31f);
 
-      // L / R Triggers: Zoom (L = gallop in King Mode when mounted)
       if (!kingMode) {
-        if (ctrl.buttons & SCE_CTRL_LTRIGGER) camZoom = std::min(25.0f, camZoom + 10.5f * dt);
-        if (ctrl.buttons & SCE_CTRL_RTRIGGER) camZoom = std::max(6.5f, camZoom - 10.5f * dt);
+        if (ctrl.buttons & SCE_CTRL_LTRIGGER) camZoom = std::min(22.0f, camZoom + 10.0f * dt);
+        if (ctrl.buttons & SCE_CTRL_RTRIGGER) camZoom = std::max(6.0f, camZoom - 10.0f * dt);
       } else {
         if (ctrl.buttons & SCE_CTRL_RTRIGGER) {
           camZoom -= 8.0f * dt;
-          if (camZoom < 6.5f) camZoom = 18.0f;
+          if (camZoom < 6.0f) camZoom = 16.5f;
         }
       }
 
-      // Square: Photo Mode
       if (justPressed(SCE_CTRL_SQUARE)) {
         photoMode = !photoMode;
         audio.triggerSfx(3);
         if (!photoMode) showToast("HUD RESTAURADO");
       }
 
-      // START: Toggle King Mode (unless L+R held -> Menu)
       if (justPressed(SCE_CTRL_START)) {
         if ((ctrl.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) != 0) {
           screen = STATE_MENU;
@@ -344,14 +458,12 @@ int main() {
         } else {
           kingMode = !kingMode;
           if (kingMode) {
-            // Ensure King lands on walkable ground near cursor
             int kx = std::clamp((int)std::round(camX), 2, WORLD_SIZE - 3);
             int kz = std::clamp((int)std::round(camZ), 2, WORLD_SIZE - 3);
             if (!world.isBlockedForKing((float)kx, (float)kz, (float)kx, (float)kz)) {
-              kingX = (float)kx;
-              kingZ = (float)kz;
+              kingX = (float)kx; kingZ = (float)kz;
             }
-            camZoom = std::clamp(camZoom, 8.5f, 13.5f);
+            camZoom = std::clamp(camZoom, 7.5f, 12.0f);
             showToast("MODO REY (SELECT: CABALLO / L: GALOPE)");
           } else {
             horseMounted = false;
@@ -361,7 +473,6 @@ int main() {
         }
       }
 
-      // SELECT: Mount / Dismount Royal Warhorse (in King Mode) or Quick Menu (in Architect)
       if (justPressed(SCE_CTRL_SELECT)) {
         if (kingMode) {
           horseMounted = !horseMounted;
@@ -373,7 +484,6 @@ int main() {
         }
       }
 
-      // Circle: Toggle Demolish Mode
       if (justPressed(SCE_CTRL_CIRCLE)) {
         if (photoMode) {
           photoMode = false;
@@ -384,47 +494,62 @@ int main() {
         }
       }
 
-      // Triangle: Rotate Building 90 deg
       if (justPressed(SCE_CTRL_TRIANGLE) && !kingMode) {
         buildRot = (uint8_t)((buildRot + 1) & 3);
         audio.triggerSfx(3);
       }
 
-      // D-Pad: Category / Tool navigation in Architect Mode, or City Teleport in King Mode
+      // Camera-aligned axes for Left Stick & tile nudging
+      float fwdX = -std::sin(camYaw);
+      float fwdZ = -std::cos(camYaw);
+      float rightX = std::cos(camYaw);
+      float rightZ = -std::sin(camYaw);
+
+      // D-Pad: Hold L+D-Pad nudges cursor 1 EXACT tile; normal D-Pad switches category/tool!
       if (!kingMode) {
-        if (justPressed(SCE_CTRL_UP) || justPressed(SCE_CTRL_DOWN)) {
-          int dir = justPressed(SCE_CTRL_DOWN) ? 1 : -1;
-          activeCat = (ToolCategory)(((int)activeCat + dir + 4) % 4);
-          getToolsInCategory(activeCat, catTools);
-          selectedTool = catTools[0];
-          demolishMode = false;
-          audio.triggerSfx(3);
-        }
-        if (justPressed(SCE_CTRL_LEFT) || justPressed(SCE_CTRL_RIGHT)) {
-          int dir = justPressed(SCE_CTRL_RIGHT) ? 1 : -1;
-          int curIdx = 0;
-          for (size_t i = 0; i < catTools.size(); ++i) {
-            if (catTools[i] == selectedTool) { curIdx = (int)i; break; }
+        if ((ctrl.buttons & SCE_CTRL_LTRIGGER) != 0) {
+          int sx = 0, sz = 0;
+          if (justPressed(SCE_CTRL_UP)) sz = -1;
+          else if (justPressed(SCE_CTRL_DOWN)) sz = 1;
+          else if (justPressed(SCE_CTRL_LEFT)) sx = -1;
+          else if (justPressed(SCE_CTRL_RIGHT)) sx = 1;
+          if (sx != 0 || sz != 0) {
+            // Snap direction to nearest grid cardinal relative to camera
+            float wx = rightX * sx - fwdX * sz;
+            float wz = rightZ * sx - fwdZ * sz;
+            if (std::fabs(wx) > std::fabs(wz)) camX = std::round(camX) + (wx > 0 ? 1.0f : -1.0f);
+            else camZ = std::round(camZ) + (wz > 0 ? 1.0f : -1.0f);
+            audio.triggerSfx(3);
           }
-          curIdx = (curIdx + dir + (int)catTools.size()) % (int)catTools.size();
-          selectedTool = catTools[curIdx];
-          demolishMode = false;
-          audio.triggerSfx(3);
+        } else {
+          if (justPressed(SCE_CTRL_UP) || justPressed(SCE_CTRL_DOWN)) {
+            int dir = justPressed(SCE_CTRL_DOWN) ? 1 : -1;
+            activeCat = (ToolCategory)(((int)activeCat + dir + 4) % 4);
+            getToolsInCategory(activeCat, catTools);
+            selectedTool = catTools[0];
+            demolishMode = false;
+            audio.triggerSfx(3);
+          }
+          if (justPressed(SCE_CTRL_LEFT) || justPressed(SCE_CTRL_RIGHT)) {
+            int dir = justPressed(SCE_CTRL_RIGHT) ? 1 : -1;
+            int curIdx = 0;
+            for (size_t i = 0; i < catTools.size(); ++i) {
+              if (catTools[i] == selectedTool) { curIdx = (int)i; break; }
+            }
+            curIdx = (curIdx + dir + (int)catTools.size()) % (int)catTools.size();
+            selectedTool = catTools[curIdx];
+            demolishMode = false;
+            audio.triggerSfx(3);
+          }
         }
       } else {
-        // Cycle / visit founded cities with D-Pad in King Mode!
         if (!world.cities.empty() && (justPressed(SCE_CTRL_LEFT) || justPressed(SCE_CTRL_RIGHT))) {
           int dir = justPressed(SCE_CTRL_RIGHT) ? 1 : -1;
           activeCityIdx = (activeCityIdx + dir + (int)world.cities.size()) % (int)world.cities.size();
           const City& c = world.cities[activeCityIdx];
-          // Place King safely slightly south of Town Center
-          float tx = (float)c.gx;
-          float tz = (float)c.gz + 1.4f;
-          if (!world.isBlockedForKing(tx, tz, tx, tz)) {
-            kingX = tx; kingZ = tz;
-          } else {
-            kingX = (float)c.gx; kingZ = (float)c.gz + 2.2f;
-          }
+          float tx = (float)c.gx, tz = (float)c.gz + 1.4f;
+          if (!world.isBlockedForKing(tx, tz, tx, tz)) { kingX = tx; kingZ = tz; }
+          else { kingX = (float)c.gx; kingZ = (float)c.gz + 2.2f; }
           audio.triggerSfx(4);
           char buf[64];
           std::snprintf(buf, sizeof(buf), "VIAJE A %s", c.name);
@@ -432,73 +557,56 @@ int main() {
         }
       }
 
-      // Left Stick movement
-      float lx = applyDeadzone(ctrl.lx);
-      float ly = applyDeadzone(ctrl.ly);
-      float fwdX = -std::sin(camYaw);
-      float fwdZ = -std::cos(camYaw);
-      float rightX = std::cos(camYaw);
-      float rightZ = -std::sin(camYaw);
+      // Left Stick
+      float lx = applyStickCurve(ctrl.lx);
+      float ly = applyStickCurve(ctrl.ly);
 
       if (kingMode) {
         float moveX = rightX * lx - fwdX * ly;
         float moveZ = rightZ * lx - fwdZ * ly;
         float mag = std::hypot(moveX, moveZ);
-        if (mag > 0.05f) {
-          moveX /= mag;
-          moveZ /= mag;
+        if (mag > 0.04f) {
+          moveX /= mag; moveZ /= mag;
           bool galloping = horseMounted && ((ctrl.buttons & SCE_CTRL_LTRIGGER) != 0);
           float speed = horseMounted ? (galloping ? 10.5f : 6.6f) : 3.6f;
           float stepX = moveX * speed * dt;
           float stepZ = moveZ * speed * dt;
-
-          // Separate X/Z sliding collision response
-          if (!world.isBlockedForKing(kingX + stepX, kingZ, kingX, kingZ)) {
-            kingX += stepX;
-          }
-          if (!world.isBlockedForKing(kingX, kingZ + stepZ, kingX, kingZ)) {
-            kingZ += stepZ;
-          }
+          if (!world.isBlockedForKing(kingX + stepX, kingZ, kingX, kingZ)) kingX += stepX;
+          if (!world.isBlockedForKing(kingX, kingZ + stepZ, kingX, kingZ)) kingZ += stepZ;
           kingYaw = std::atan2(moveX, moveZ);
           kingMovePhase += dt * (galloping ? 16.0f : (horseMounted ? 11.0f : 8.5f));
           if (horseMounted) {
             hoofTimer -= dt;
-            if (hoofTimer <= 0.0f) {
-              audio.triggerSfx(5);
-              hoofTimer = galloping ? 0.22f : 0.34f;
-            }
+            if (hoofTimer <= 0.0f) { audio.triggerSfx(5); hoofTimer = galloping ? 0.22f : 0.34f; }
           }
         }
         camX = kingX;
         camZ = kingZ;
       } else {
-        float panSpeed = (9.0f + camZoom * 0.45f) * dt;
+        float panSpeed = (7.2f + camZoom * 0.38f) * dt;
         camX += (rightX * lx - fwdX * ly) * panSpeed;
         camZ += (rightZ * lx - fwdZ * ly) * panSpeed;
       }
 
-      // Rear Touchpad (SCE_TOUCH_PORT_BACK): Pan world + right-edge Zoom!
+      // Rear Touchpad (pan + right-edge zoom)
       if (backTouch.reportNum > 0) {
-        float bx = (float)backTouch.report[0].x * 0.5f; // 0..960
-        float by = (float)backTouch.report[0].y * 0.5f; // 0..544
+        float bx = (float)backTouch.report[0].x * 0.5f;
+        float by = (float)backTouch.report[0].y * 0.5f;
         rearHudFlash = true;
         if (backTouchActive) {
           float dx = bx - prevBackX;
           float dy = by - prevBackY;
           if (bx > 840.0f) {
-            // Right edge zoom strip on Rear Touchpad
-            camZoom = std::clamp(camZoom + dy * 0.045f, 6.5f, 25.0f);
+            camZoom = std::clamp(camZoom + dy * 0.045f, 6.0f, 22.0f);
           } else if (!kingMode) {
-            float sens = 0.032f * (camZoom * 0.08f + 0.6f);
+            float sens = 0.030f * (camZoom * 0.07f + 0.6f);
             camX -= (rightX * dx + fwdX * dy) * sens;
             camZ -= (rightZ * dx + fwdZ * dy) * sens;
           } else {
-            // In King mode, dragging back pad smoothly rotates camera!
             camYaw -= dx * 0.008f;
           }
         }
-        prevBackX = bx;
-        prevBackY = by;
+        prevBackX = bx; prevBackY = by;
         backTouchActive = true;
       } else {
         backTouchActive = false;
@@ -507,149 +615,137 @@ int main() {
       camX = std::clamp(camX, 2.0f, (float)(WORLD_SIZE - 3));
       camZ = std::clamp(camZ, 2.0f, (float)(WORLD_SIZE - 3));
 
-      // Place / Demolish with Cross (X)
-      if (!kingMode && justPressed(SCE_CTRL_CROSS)) {
-        int gx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
-        int gz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
-        if (demolishMode) {
-          if (world.demolishAt(gx, gz)) {
-            audio.triggerSfx(2);
-            showToast("ELEMENTO DEMOLIDO");
-          }
-        } else {
-          bool founded = false;
-          world.applyToolAt(gx, gz, selectedTool, buildRot, playerColor, &founded);
-          if (founded) {
-            audio.triggerSfx(4);
-            char buf[64];
-            std::snprintf(buf, sizeof(buf), "CIUDAD FUNDADA: %s", world.cities.back().name);
-            showToast(buf);
-          } else if (selectedTool == TOOL_WATER) {
-            audio.triggerSfx(6);
-          } else {
-            audio.triggerSfx(1);
-          }
+      // Place / Continuous Paint with Cross (X)
+      if (!kingMode) {
+        if (justPressed(SCE_CTRL_CROSS)) {
+          lastPaintGx = -1; lastPaintGz = -1;
+          int gx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
+          int gz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
+          placeCurrentAt(gx, gz, false);
+        } else if ((ctrl.buttons & SCE_CTRL_CROSS) != 0 && (selectedTool <= TOOL_ELEV_DOWN || demolishMode)) {
+          // Hold X to continuously paint terrain or sweep demolish!
+          int gx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
+          int gz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
+          placeCurrentAt(gx, gz, true);
         }
       }
 
-      // Front Touchscreen interaction (HUD buttons + terrain raycast)
-      if (frontTouch.reportNum > 0 && !frontWasDown) {
+      // Front Touchscreen (HUD tabs/tools/actions + accurate 3D raymarch terrain targeting)
+      bool isDown = (frontTouch.reportNum > 0);
+      bool justTapped = (isDown && !frontWasDown);
+      if (isDown) {
         float fx = (float)frontTouch.report[0].x * 0.5f;
         float fy = (float)frontTouch.report[0].y * 0.5f;
         bool handledUi = false;
 
-        if (!photoMode) {
-          // Top bar buttons
-          if (fy <= 44.0f) {
-            if (fx >= 690 && fx <= 776) { // MODO REY toggle
-              kingMode = !kingMode;
-              if (kingMode) {
-                int kx = std::clamp((int)std::round(camX), 2, WORLD_SIZE - 3);
-                int kz = std::clamp((int)std::round(camZ), 2, WORLD_SIZE - 3);
-                if (!world.isBlockedForKing((float)kx, (float)kz, (float)kx, (float)kz)) {
-                  kingX = (float)kx; kingZ = (float)kz;
-                }
-              } else {
-                horseMounted = false;
-              }
-              audio.triggerSfx(3);
-              handledUi = true;
-            } else if (fx >= 784 && fx <= 864) { // DEMOLISH / AUDIO toggle
-              if (kingMode) {
-                horseMounted = !horseMounted;
-                audio.triggerSfx(5);
-              } else {
-                demolishMode = !demolishMode;
+        if (justTapped) {
+          if (!photoMode) {
+            // Top bar buttons
+            if (fy <= 48.0f) {
+              if (fx >= 530 && fx <= 618) { // HD / 60FPS toggle
+                resDiv = (resDiv == 1) ? 2 : 1;
                 audio.triggerSfx(3);
-              }
-              handledUi = true;
-            } else if (fx >= 872 && fx <= 952) { // MENU button
-              screen = STATE_MENU;
-              audio.triggerSfx(3);
-              handledUi = true;
-            }
-          }
-
-          // Bottom HUD tabs & tools (only in Architect mode)
-          if (!handledUi && !kingMode && fy >= 434.0f) {
-            if (fy <= 466.0f) {
-              // 4 Category tabs: 12..118, 124..230, 236..342, 348..454
-              for (int c = 0; c < 4; ++c) {
-                float x0 = 12.0f + c * 112.0f;
-                if (fx >= x0 && fx <= x0 + 106.0f) {
-                  activeCat = (ToolCategory)c;
-                  getToolsInCategory(activeCat, catTools);
-                  selectedTool = catTools[0];
-                  demolishMode = false;
+                showToast(resDiv == 2 ? "MODO TURBO 60FPS ACTIVO" : "MODO HD 960X544 ACTIVO");
+                handledUi = true;
+              } else if (fx >= 624 && fx <= 708) { // REY toggle
+                kingMode = !kingMode;
+                if (kingMode) {
+                  int kx = std::clamp((int)std::round(camX), 2, WORLD_SIZE - 3);
+                  int kz = std::clamp((int)std::round(camZ), 2, WORLD_SIZE - 3);
+                  if (!world.isBlockedForKing((float)kx, (float)kz, (float)kx, (float)kz)) {
+                    kingX = (float)kx; kingZ = (float)kz;
+                  }
+                } else horseMounted = false;
+                audio.triggerSfx(3);
+                handledUi = true;
+              } else if (fx >= 714 && fx <= 796) { // DEMOL / CABALLO
+                if (kingMode) {
+                  horseMounted = !horseMounted;
+                  audio.triggerSfx(5);
+                } else {
+                  demolishMode = !demolishMode;
                   audio.triggerSfx(3);
-                  handledUi = true;
-                  break;
                 }
-              }
-              // Rotate button on right of tab row
-              if (!handledUi && fx >= 836 && fx <= 948) {
-                buildRot = (uint8_t)((buildRot + 1) & 3);
+                handledUi = true;
+              } else if (fx >= 802 && fx <= 866) { // MENU
+                screen = STATE_MENU;
                 audio.triggerSfx(3);
                 handledUi = true;
               }
-            } else {
-              // Tool slots across bottom bar (max 8 slots)
-              for (size_t i = 0; i < catTools.size(); ++i) {
-                float x0 = 12.0f + (float)i * 116.0f;
-                if (fx >= x0 && fx <= x0 + 110.0f) {
-                  selectedTool = catTools[i];
-                  demolishMode = false;
+            }
+
+            // Bottom HUD bar (y >= 426)
+            if (!handledUi && !kingMode && fy >= 426.0f) {
+              if (fy <= 462.0f) {
+                for (int c = 0; c < 4; ++c) {
+                  float x0 = 10.0f + c * 116.0f;
+                  if (fx >= x0 && fx <= x0 + 110.0f) {
+                    activeCat = (ToolCategory)c;
+                    getToolsInCategory(activeCat, catTools);
+                    selectedTool = catTools[0];
+                    demolishMode = false;
+                    audio.triggerSfx(3);
+                    handledUi = true;
+                    break;
+                  }
+                }
+                if (!handledUi && fx >= 718 && fx <= 828) { // Touch PONER [X] button
+                  int gx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
+                  int gz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
+                  placeCurrentAt(gx, gz, false);
+                  handledUi = true;
+                }
+                if (!handledUi && fx >= 834 && fx <= 950) { // Touch ROT [T] button
+                  buildRot = (uint8_t)((buildRot + 1) & 3);
                   audio.triggerSfx(3);
                   handledUi = true;
-                  break;
+                }
+              } else {
+                for (size_t i = 0; i < catTools.size(); ++i) {
+                  float x0 = 10.0f + (float)i * 117.0f;
+                  if (fx >= x0 && fx <= x0 + 113.0f) {
+                    selectedTool = catTools[i];
+                    demolishMode = false;
+                    audio.triggerSfx(3);
+                    handledUi = true;
+                    break;
+                  }
                 }
               }
             }
+          } else {
+            photoMode = false;
+            handledUi = true;
           }
-        } else {
-          // Tap anywhere in Photo Mode to exit Photo Mode
-          photoMode = false;
-          handledUi = true;
         }
 
-        // 3D Terrain Raycast tap -> move cursor / place tool!
-        if (!handledUi && !kingMode) {
+        // Raymarch 3D terrain tap: snap cursor cleanly onto tapped tile; double-tap same tile builds!
+        if (!handledUi && !kingMode && fy > 50.0f && fy < 424.0f) {
           Vec3 rOrg, rDir;
           renderer.screenToRay(fx, fy, rOrg, rDir);
-          if (rDir.y < -0.05f) {
-            float groundH = world.sampleSmoothHeight(camX, camZ);
-            float tHit = (groundH - rOrg.y) / rDir.y;
-            if (tHit > 1.0f && tHit < 70.0f) {
-              int gx = std::clamp((int)std::round(rOrg.x + rDir.x * tHit), 0, WORLD_SIZE - 1);
-              int gz = std::clamp((int)std::round(rOrg.z + rDir.z * tHit), 0, WORLD_SIZE - 1);
-              camX = (float)gx;
-              camZ = (float)gz;
-              if (demolishMode) {
-                if (world.demolishAt(gx, gz)) audio.triggerSfx(2);
-              } else {
-                bool founded = false;
-                world.applyToolAt(gx, gz, selectedTool, buildRot, playerColor, &founded);
-                if (founded) {
-                  audio.triggerSfx(4);
-                  char buf[64];
-                  std::snprintf(buf, sizeof(buf), "CIUDAD FUNDADA: %s", world.cities.back().name);
-                  showToast(buf);
-                } else {
-                  audio.triggerSfx(1);
-                }
-              }
+          int hitGx = 0, hitGz = 0;
+          if (raymarchTerrain(world, rOrg, rDir, hitGx, hitGz)) {
+            int curGx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
+            int curGz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
+            if (justTapped && hitGx == curGx && hitGz == curGz) {
+              placeCurrentAt(hitGx, hitGz, false);
+            } else if (!justTapped && (selectedTool <= TOOL_WATER || demolishMode)) {
+              camX = (float)hitGx; camZ = (float)hitGz;
+              placeCurrentAt(hitGx, hitGz, true);
+            } else if (justTapped) {
+              camX = (float)hitGx;
+              camZ = (float)hitGz;
+              audio.triggerSfx(3);
             }
           }
         }
       }
-      frontWasDown = (frontTouch.reportNum > 0);
+      frontWasDown = isDown;
     }
 
-    // Update villagers
     world.updateVillagers(dt);
 
-    // ================== 3D RENDERING ==================
-    uint32_t* fb = fbPtrs[fbIdx];
+    // ================== 3D RENDERING (IN CACHED RAM) ==================
     float targetH = world.sampleSmoothHeight(camX, camZ) + (kingMode ? 0.55f : 0.0f);
     Vec3 targetPos{camX, targetH, camZ};
     float horizDist = camZoom * std::cos(camPitch);
@@ -660,14 +756,14 @@ int main() {
       targetPos.z + std::cos(camYaw) * horizDist
     };
 
-    float farFog = 22.0f + camZoom * 1.45f;
-    renderer.beginFrame(fb, eyePos, targetPos, farFog);
+    float farFog = 18.0f + camZoom * 1.25f;
+    uint32_t* target3D = (resDiv == 2) ? turbo3DBuf : sysFB;
+    renderer.beginFrame(target3D, resDiv, eyePos, targetPos, farFog);
 
     int cursorGx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
     int cursorGz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
 
-    // Draw visible terrain window
-    int visRad = std::clamp((int)(camZoom * 1.25f) + 7, 14, 26);
+    int visRad = std::clamp((int)(camZoom * 0.95f) + 6, 13, 18);
     int minX = std::max(0, cursorGx - visRad);
     int maxX = std::min(WORLD_SIZE - 2, cursorGx + visRad);
     int minZ = std::max(0, cursorGz - visRad);
@@ -682,14 +778,16 @@ int main() {
     for (int gz = minZ; gz <= maxZ; ++gz) {
       for (int gx = minX; gx <= maxX; ++gx) {
         int id = KingdomWorld::idx(gx, gz);
+        float tileY = world.getHeight(gx, gz);
+        if (!renderer.isPointVisible({(float)gx, tileY, (float)gz}, 2.4f)) continue;
+
         TileType tt = (TileType)world.tileType[id];
         float x0 = (float)gx - 0.5f, x1 = (float)gx + 0.5f;
         float z0 = (float)gz - 0.5f, z1 = (float)gz + 0.5f;
 
         float h00, h10, h01, h11;
         if (tt == TILE_WATER) {
-          float wOff = std::sin(totalTime * 2.1f + (float)gx * 0.5f + (float)gz * 0.5f) * 0.025f;
-          h00 = h10 = h01 = h11 = WATER_Y + wOff;
+          h00 = h10 = h01 = h11 = WATER_Y;
         } else {
           h00 = cornerH(gx, gz);
           h10 = cornerH(gx + 1, gz);
@@ -717,187 +815,226 @@ int main() {
         ObjKind ok = (ObjKind)world.objKind[id];
         if (ok == OBJ_NONE) continue;
         float gh = world.getHeight(gx, gz);
+        if (!renderer.isPointVisible({(float)gx, gh + 0.5f, (float)gz}, 2.2f)) continue;
+
         uint8_t tint = (screen == STATE_PLAYING && !kingMode && !photoMode && demolishMode && gx == cursorGx && gz == cursorGz) ? 2 : 0;
         drawObject3D(renderer, ok, {(float)gx, gh, (float)gz}, world.objRot[id], world.objColor[id], totalTime, tint);
       }
     }
 
-    // Draw house-bound villagers inside visible range
+    // Villagers
     for (const auto& v : world.villagers) {
       if (v.x < (float)minX || v.x > (float)maxX || v.z < (float)minZ || v.z > (float)maxZ) continue;
       float gh = world.sampleSmoothHeight(v.x, v.z);
+      if (!renderer.isPointVisible({v.x, gh + 0.3f, v.z}, 1.2f)) continue;
       drawVillager3D(renderer, v, gh);
     }
 
-    // Draw Ghost Cursor Preview (Architect Mode) OR King + Royal Warhorse (King Mode)
+    // Cursor 3D + Preview OR King + Royal Warhorse
     if (screen == STATE_PLAYING) {
       if (kingMode) {
         float kh = world.sampleSmoothHeight(kingX, kingZ);
-        drawKingAndHorse3D(renderer, kingX, kh, kingZ, kingYaw, horseMounted, kingMovePhase);
+        drawKingAndHorse3D(renderer, kingX, kh, kingZ, kingYaw, horseMounted, kingMovePhase, playerColor);
       } else if (!photoMode) {
-        float gh = world.getHeight(cursorGx, cursorGz);
+        float c00 = cornerH(cursorGx, cursorGz),     c10 = cornerH(cursorGx + 1, cursorGz);
+        float c01 = cornerH(cursorGx, cursorGz + 1), c11 = cornerH(cursorGx + 1, cursorGz + 1);
+        if ((TileType)world.tileType[KingdomWorld::idx(cursorGx, cursorGz)] == TILE_WATER) {
+          c00 = c10 = c01 = c11 = WATER_Y;
+        }
+        renderer.drawGroundCursor((float)cursorGx, (float)cursorGz, c00, c10, c01, c11,
+                                  (float)(buildRot & 3) * 1.5707963f, demolishMode);
         if (!demolishMode && kTools[selectedTool].obj != OBJ_NONE) {
-          drawObject3D(renderer, kTools[selectedTool].obj, {(float)cursorGx, gh + 0.04f, (float)cursorGz},
+          float gh = world.getHeight(cursorGx, cursorGz);
+          drawObject3D(renderer, kTools[selectedTool].obj, {(float)cursorGx, gh + 0.05f, (float)cursorGz},
                        buildRot, playerColor, totalTime, 1);
-        } else {
-          // Floating golden/crimson selector pillar indicator
-          ColorRGB gCol = demolishMode ? ColorRGB{220, 48, 42} : ColorRGB{242, 200, 62};
-          renderer.drawBox({(float)cursorGx, gh + 0.10f + std::sin(totalTime * 5.0f) * 0.04f, (float)cursorGz},
-                           0.92f, 0.08f, 0.92f, 0.0f, gCol, 0);
         }
       }
     }
 
-    // ================== 2D HUD OVERLAYS ==================
-    const uint32_t colPanel   = rgba(28, 22, 16);
-    const uint32_t colGold    = rgba(226, 184, 72);
-    const uint32_t colGoldHi  = rgba(248, 218, 120);
-    const uint32_t colCream   = rgba(242, 230, 200);
-    const uint32_t colCrimson = rgba(182, 46, 38);
-    const uint32_t colGreen   = rgba(66, 146, 68);
+    // Blit 480x272 turbo buffer to 960x544 sysFB if in Turbo mode (no-op in HD mode!)
+    renderer.composeToSysFB(sysFB);
+
+    // ================== 2D HUD OVERLAY (CRISP 960x544 IN CACHED RAM) ==================
+    const uint32_t colPanel   = rgba(24, 18, 13);
+    const uint32_t colPanelHi = rgba(44, 33, 22);
+    const uint32_t colGold    = rgba(232, 188, 76);
+    const uint32_t colGoldHi  = rgba(255, 226, 128);
+    const uint32_t colGoldDim = rgba(124, 92, 38);
+    const uint32_t colCream   = rgba(246, 234, 204);
+    const uint32_t colCrimson = rgba(188, 46, 38);
+    const uint32_t colGreen   = rgba(66, 148, 68);
 
     if (screen == STATE_TITLE) {
-      drawBoxBorder(fb, 180, 96, 600, 344, colPanel, colGold, 224);
-      drawTextCentered(fb, SCREEN_W / 2, 122, "REINO DE BOLSILLO", colGoldHi, 4);
-      drawTextCentered(fb, SCREEN_W / 2, 166, "CONSTRUCTOR MEDIEVAL 3D - PS VITA", colCream, 2);
-      drawRect(fb, 240, 194, 480, 2, colGold);
+      drawMedievalPanel(sysFB, 170, 82, 620, 376, colPanel, colGold, colGoldDim, 236);
+      drawCrownIcon(sysFB, 470, 96, colGoldHi, colCrimson);
+      drawTextCentered(sysFB, SCREEN_W / 2, 122, "REINO DE BOLSILLO", colGoldHi, 4);
+      drawTextCentered(sysFB, SCREEN_W / 2, 166, "CONSTRUCTOR MEDIEVAL 3D - PS VITA", colCream, 2);
+      drawRect(sysFB, 220, 192, 520, 2, colGold);
 
-      drawTextCentered(fb, SCREEN_W / 2, 212, "MUNDO NATURAL 384X384 CON RIOS, LAGOS Y BIOMAS", colCream, 2);
-      drawTextCentered(fb, SCREEN_W / 2, 234, "FUNDA CIUDADES, ALDEANOS Y CABALGA COMO EL REY", colCream, 2);
+      drawTextCentered(sysFB, SCREEN_W / 2, 208, "MUNDO 384X384 CON RIOS, LAGOS, NIEVE Y DESIERTO", colCream, 2);
+      drawTextCentered(sysFB, SCREEN_W / 2, 230, "FUNDA CIUDADES, ALDEANOS Y CABALGA COMO EL REY", colCream, 2);
 
-      // Interactive Title Buttons
-      drawBoxBorder(fb, 290, 268, 380, 40, rgba(96, 44, 24), colGoldHi, 245);
-      drawVitaButtonIcon(fb, 306, 280, 'X', colGoldHi);
-      drawText(fb, 336, 280, "EMPEZAR NUEVO REINO", colGoldHi, 2);
+      drawMedievalPanel(sysFB, 270, 264, 420, 44, rgba(102, 46, 24), colGoldHi, colGold, 248);
+      drawVitaButtonIcon(sysFB, 290, 277, 'X', colGoldHi);
+      drawText(sysFB, 324, 278, "EMPEZAR NUEVO REINO", colGoldHi, 2);
 
       bool hasSave = saveFileExists();
-      drawBoxBorder(fb, 290, 318, 380, 36, colPanel, hasSave ? colGold : rgba(110, 98, 82), 230);
-      drawVitaButtonIcon(fb, 306, 328, 'T', hasSave ? colGreen : rgba(110, 98, 82));
-      drawText(fb, 336, 328, hasSave ? "CARGAR REINO GUARDADO" : "SIN PARTIDA GUARDADA", hasSave ? colCream : rgba(130, 120, 108), 2);
+      drawMedievalPanel(sysFB, 270, 316, 420, 38, colPanelHi, hasSave ? colGold : rgba(110, 98, 82), colGoldDim, 236);
+      drawVitaButtonIcon(sysFB, 290, 326, 'T', hasSave ? colGreen : rgba(110, 98, 82));
+      drawText(sysFB, 324, 328, hasSave ? "CARGAR REINO GUARDADO" : "SIN PARTIDA GUARDADA", hasSave ? colCream : rgba(140, 128, 114), 2);
 
-      drawBoxBorder(fb, 290, 364, 380, 36, colPanel, colGold, 230);
-      drawVitaButtonIcon(fb, 306, 374, 'S', colGold);
-      drawText(fb, 336, 374, "CAMBIAR SEMILLA DEL VALLE", colCream, 2);
+      drawMedievalPanel(sysFB, 270, 362, 420, 38, colPanelHi, colGold, colGoldDim, 236);
+      drawVitaButtonIcon(sysFB, 290, 372, 'S', colGold);
+      drawText(sysFB, 324, 374, "CAMBIAR SEMILLA DEL VALLE", colCream, 2);
 
-      drawTextCentered(fb, SCREEN_W / 2, 416, "STICK DER: CAMARA  |  PANEL TRASERO: MOVER/ZOOM", rgba(202, 186, 152), 2);
+      drawTextCentered(sysFB, SCREEN_W / 2, 418, "STICK DER: CAMARA | PANEL TRASERO: MOVER Y ZOOM", rgba(210, 194, 158), 2);
     } else if (screen == STATE_MENU) {
-      drawBoxBorder(fb, 270, 74, 420, 422, colPanel, colGold, 240);
-      drawTextCentered(fb, SCREEN_W / 2, 96, "MENU DEL REINO", colGoldHi, 3);
-      drawRect(fb, 300, 128, 360, 2, colGold);
+      drawMedievalPanel(sysFB, 260, 68, 440, 434, colPanel, colGold, colGoldDim, 244);
+      drawTextCentered(sysFB, SCREEN_W / 2, 86, "MENU DEL REINO", colGoldHi, 3);
+      drawRect(sysFB, 290, 118, 380, 2, colGold);
 
       auto menuBtn = [&](int y, const char* txt, char sym, uint32_t borderCol) {
-        drawBoxBorder(fb, 300, y, 360, 38, rgba(44, 34, 24), borderCol, 245);
-        if (sym) drawVitaButtonIcon(fb, 312, y + 11, sym, borderCol);
-        drawText(fb, 340, y + 12, txt, colCream, 2);
+        drawBoxBorder(sysFB, 290, y, 380, 36, colPanelHi, borderCol, 246);
+        if (sym) drawVitaButtonIcon(sysFB, 304, y + 9, sym, borderCol);
+        drawText(sysFB, 334, y + 11, txt, colCream, 2);
       };
-      menuBtn(148, "VOLVER AL REINO", 'O', colGold);
-      menuBtn(198, "GUARDAR PARTIDA (UX0)", 'X', colGreen);
-      menuBtn(248, "CARGAR PARTIDA", 'T', colGold);
-      menuBtn(298, audio.musicEnabled.load() ? "MUSICA: ACTIVADA" : "MUSICA: EN PAUSA", 'S', colGold);
+      menuBtn(134, "VOLVER AL REINO", 'O', colGold);
+      menuBtn(180, "GUARDAR PARTIDA (UX0)", 'X', colGreen);
+      menuBtn(226, "CARGAR PARTIDA", 'T', colGold);
+      menuBtn(272, audio.musicEnabled.load() ? "MUSICA: ACTIVADA" : "MUSICA: EN PAUSA", 'S', colGold);
 
       char colLbl[40];
       static const char* kColNames[6] = {"ROJO", "AZUL", "ORO", "VERDE", "PURPURA", "NARANJA"};
       std::snprintf(colLbl, sizeof(colLbl), "ESTANDARTE: %s", kColNames[playerColor % 6]);
-      menuBtn(348, colLbl, 0, colGoldHi);
+      menuBtn(318, colLbl, 0, colGoldHi);
       ColorRGB bc = getPlayerBannerColor(playerColor);
-      drawRect(fb, 622, 356, 22, 22, rgba(bc.r, bc.g, bc.b));
+      drawRect(sysFB, 628, 325, 24, 22, rgba(bc.r, bc.g, bc.b));
 
-      menuBtn(398, "GENERAR NUEVO MUNDO", 0, colGold);
-      menuBtn(448, "SALIR AL LIVEAREA", 0, colCrimson);
+      menuBtn(364, resDiv == 2 ? "GRAFICOS: TURBO 60FPS" : "GRAFICOS: HD 960X544", 0, colGold);
+      menuBtn(410, "GENERAR NUEVO MUNDO", 0, colGold);
+      menuBtn(456, "SALIR AL LIVEAREA", 0, colCrimson);
     } else if (!photoMode) {
-      // Top HUD Bar
-      drawBoxBorder(fb, 8, 6, SCREEN_W - 16, 38, colPanel, colGold, 225);
+      // Top Left Status Bar
+      drawMedievalPanel(sysFB, 8, 6, 860, 42, colPanel, colGold, colGoldDim, 232);
       ColorRGB bc = getPlayerBannerColor(playerColor);
-      drawRect(fb, 16, 13, 18, 24, rgba(bc.r, bc.g, bc.b));
+      drawRect(sysFB, 16, 13, 20, 28, rgba(bc.r, bc.g, bc.b));
+      drawCrownIcon(sysFB, 40, 15, colGoldHi, rgba(bc.r, bc.g, bc.b));
 
-      char statusBuf[72];
-      std::snprintf(statusBuf, sizeof(statusBuf), "CIUDADES:%d  ALDEANOS:%d  (%d,%d)",
-                    (int)world.cities.size(), (int)world.villagers.size(), cursorGx, cursorGz);
-      drawText(fb, 42, 18, statusBuf, colCream, 2);
+      char statusBuf[64];
+      std::snprintf(statusBuf, sizeof(statusBuf), "CIUD:%d  ALD:%d  %dFPS",
+                    (int)world.cities.size(), (int)world.villagers.size(), currentFps);
+      drawText(sysFB, 64, 20, statusBuf, colCream, 2);
 
-      // Mode badge & Rear Touch indicator
       if (rearHudFlash) {
-        drawBoxBorder(fb, 540, 10, 138, 30, rgba(42, 74, 114), rgba(142, 206, 255), 240);
-        drawText(fb, 550, 18, "PANEL TRAS.", rgba(220, 242, 255), 2);
+        drawBoxBorder(sysFB, 412, 12, 112, 30, rgba(36, 74, 118), rgba(146, 212, 255), 245);
+        drawText(sysFB, 420, 20, "TRASERO", rgba(224, 244, 255), 2);
       }
 
-      // Top-right interactive buttons
-      drawBoxBorder(fb, 690, 10, 86, 30, kingMode ? rgba(112, 46, 28) : rgba(48, 38, 26), colGold, 240);
-      drawText(fb, 700, 18, kingMode ? "REY ON" : "ARQUIT.", colGoldHi, 2);
+      // Top Action Pills (Touch + Indicator)
+      drawBoxBorder(sysFB, 530, 12, 88, 30, resDiv == 2 ? rgba(52, 92, 42) : colPanelHi, colGold, 245);
+      drawTextCentered(sysFB, 574, 20, resDiv == 2 ? "60FPS" : "HD 3D", colGoldHi, 2);
+
+      drawBoxBorder(sysFB, 624, 12, 84, 30, kingMode ? rgba(118, 48, 24) : colPanelHi, colGold, 245);
+      drawTextCentered(sysFB, 666, 20, kingMode ? "REY" : "OBRA", colGoldHi, 2);
 
       if (kingMode) {
-        drawBoxBorder(fb, 784, 10, 80, 30, horseMounted ? rgba(96, 62, 28) : colPanel, colGold, 240);
-        drawText(fb, 792, 18, horseMounted ? "CABALLO" : "A PIE", colCream, 2);
+        drawBoxBorder(sysFB, 714, 12, 82, 30, horseMounted ? rgba(102, 66, 28) : colPanelHi, colGold, 245);
+        drawTextCentered(sysFB, 755, 20, horseMounted ? "JINETE" : "A PIE", colCream, 2);
       } else {
-        drawBoxBorder(fb, 784, 10, 80, 30, demolishMode ? colCrimson : colPanel, demolishMode ? rgba(255, 130, 120) : colGold, 240);
-        drawText(fb, 792, 18, "DEMOL.", demolishMode ? rgba(255, 220, 220) : colCream, 2);
+        drawBoxBorder(sysFB, 714, 12, 82, 30, demolishMode ? colCrimson : colPanelHi,
+                      demolishMode ? rgba(255, 146, 136) : colGold, 245);
+        drawDemolishIcon(sysFB, 718, 16, demolishMode ? colCream : colCrimson);
+        drawText(sysFB, 740, 20, "DEL", demolishMode ? colCream : rgba(244, 178, 164), 2);
       }
 
-      drawBoxBorder(fb, 872, 10, 74, 30, colPanel, colGold, 240);
-      drawText(fb, 884, 18, "MENU", colGoldHi, 2);
+      drawBoxBorder(sysFB, 802, 12, 62, 30, colPanelHi, colGold, 245);
+      drawTextCentered(sysFB, 833, 20, "MENU", colGoldHi, 2);
+
+      // Top-Right Live Minimap (76x76)
+      int mmX = SCREEN_W - MINIMAP_SZ - 12;
+      int mmY = 6;
+      drawBoxBorder(sysFB, mmX - 3, mmY - 3, MINIMAP_SZ + 6, MINIMAP_SZ + 6, colPanel, colGold, 255);
+      for (int y = 0; y < MINIMAP_SZ; ++y) {
+        std::memcpy(sysFB + (mmY + y) * SCREEN_W + mmX, minimapCache + y * MINIMAP_SZ, MINIMAP_SZ * sizeof(uint32_t));
+      }
+      // Cities & Cursor/King dot on Minimap
+      for (const auto& c : world.cities) {
+        int cx = mmX + (c.gx * MINIMAP_SZ) / WORLD_SIZE;
+        int cz = mmY + (c.gz * MINIMAP_SZ) / WORLD_SIZE;
+        drawRect(sysFB, cx - 2, cz - 2, 5, 5, colGoldHi);
+      }
+      int curMx = mmX + (cursorGx * MINIMAP_SZ) / WORLD_SIZE;
+      int curMz = mmY + (cursorGz * MINIMAP_SZ) / WORLD_SIZE;
+      drawRect(sysFB, curMx - 2, curMz - 2, 4, 4, rgba(255, 255, 255));
 
       if (kingMode) {
-        // King Mode HUD bar at bottom
-        drawBoxBorder(fb, 12, 476, SCREEN_W - 24, 58, colPanel, colGold, 225);
-        drawText(fb, 24, 488, "MODO REY: STICK IZQ CAMINAR | SELECT CABALLO | L GALOPAR | START ARQUITECTO", colGoldHi, 2);
+        drawMedievalPanel(sysFB, 10, 470, SCREEN_W - 20, 66, colPanel, colGold, colGoldDim, 236);
+        drawCrownIcon(sysFB, 22, 480, colGoldHi, rgba(bc.r, bc.g, bc.b));
+        drawText(sysFB, 48, 482, "MODO REY: STICK IZQ MOVER | SELECT CABALLO | L GALOPAR | START ARQUITECTO", colGoldHi, 2);
         if (!world.cities.empty()) {
           const City& c = world.cities[activeCityIdx % world.cities.size()];
           int dist = (int)std::hypot((float)c.gx - kingX, (float)c.gz - kingZ);
-          char cBuf[80];
-          std::snprintf(cBuf, sizeof(cBuf), "BRUJULA: %s (%d M)  |  DPAD IZQ/DER: VIAJAR ENTRE CIUDADES", c.name, dist);
-          drawText(fb, 24, 510, cBuf, colCream, 2);
+          char cBuf[84];
+          std::snprintf(cBuf, sizeof(cBuf), "BRUJULA: %s (%d M)  |  DPAD IZQ/DER: VIAJAR A CIUDADES", c.name, dist);
+          drawText(sysFB, 24, 508, cBuf, colCream, 2);
         } else {
-          drawText(fb, 24, 510, "AUN NO HAS FUNDADO CIUDADES (USA CENTRO URBANO EN MODO ARQUITECTO)", rgba(204, 188, 152), 2);
+          drawText(sysFB, 24, 508, "AUN NO HAY CIUDADES (USA CENTRO URBANO EN MODO OBRA)", rgba(212, 196, 160), 2);
         }
       } else {
-        // Category tabs row
-        static const char* kCatNames[4] = {"TERRENO", "EDIFICIOS", "DEFENSAS", "NATURA"};
+        // Category Tabs + Selected Tool Name + Action Buttons (y=428..460)
+        static const char* kCatNames[4] = {"TERRENO", "EDIFIC.", "DEFENSA", "NATURA"};
         for (int c = 0; c < 4; ++c) {
-          int tx = 12 + c * 112;
+          int tx = 10 + c * 116;
           bool active = (activeCat == (ToolCategory)c);
-          drawBoxBorder(fb, tx, 434, 106, 30, active ? rgba(108, 66, 26) : colPanel, active ? colGoldHi : colGold, 235);
-          drawText(fb, tx + 8, 442, kCatNames[c], active ? colGoldHi : colCream, 2);
+          drawBoxBorder(sysFB, tx, 428, 110, 32, active ? rgba(118, 72, 26) : colPanel,
+                        active ? colGoldHi : colGold, 242);
+          drawTextCentered(sysFB, tx + 55, 437, kCatNames[c], active ? colGoldHi : colCream, 2);
         }
 
-        // Controls hint + Rotate indicator
-        drawBoxBorder(fb, 472, 434, 358, 30, colPanel, colGold, 220);
-        drawText(fb, 482, 442, "X:PONER  O:BORRAR  []:FOTO  START:REY", colCream, 2);
+        // Current selected tool full name pill
+        drawBoxBorder(sysFB, 478, 428, 234, 32, colPanel, colGoldDim, 235);
+        drawTextCentered(sysFB, 595, 437, demolishMode ? "DEMOLER OBJETO" : kTools[selectedTool].name,
+                         demolishMode ? rgba(255, 160, 150) : colGoldHi, 2);
+
+        // Quick Touch Place [X] & Rotate [T] buttons
+        drawBoxBorder(sysFB, 718, 428, 110, 32, rgba(46, 98, 46), colGoldHi, 246);
+        drawVitaButtonIcon(sysFB, 724, 435, 'X', colGoldHi);
+        drawText(sysFB, 746, 437, "PONER", colCream, 2);
 
         char rotBuf[16];
-        std::snprintf(rotBuf, sizeof(rotBuf), "ROT:%d", (int)buildRot * 90);
-        drawBoxBorder(fb, 836, 434, 112, 30, colPanel, colGold, 235);
-        drawVitaButtonIcon(fb, 842, 441, 'T', colGoldHi);
-        drawText(fb, 864, 442, rotBuf, colGoldHi, 2);
+        std::snprintf(rotBuf, sizeof(rotBuf), "%d*", (int)buildRot * 90);
+        drawBoxBorder(sysFB, 834, 428, 116, 32, colPanelHi, colGold, 246);
+        drawVitaButtonIcon(sysFB, 840, 435, 'T', colGoldHi);
+        drawText(sysFB, 864, 437, rotBuf, colGoldHi, 2);
 
-        // Catalog Tools Row (up to 8 tools)
-        drawBoxBorder(fb, 8, 468, SCREEN_W - 16, 68, colPanel, colGold, 230);
+        // Bottom Catalog Dock with 26x26 Pixel-Art Medieval Icons + Large Labels!
+        drawMedievalPanel(sysFB, 6, 464, SCREEN_W - 12, 74, colPanel, colGold, colGoldDim, 240);
         for (size_t i = 0; i < catTools.size(); ++i) {
           ToolId tid = catTools[i];
-          int sx = 14 + (int)i * 116;
+          int sx = 12 + (int)i * 117;
           bool sel = (!demolishMode && selectedTool == tid);
-          drawBoxBorder(fb, sx, 474, 110, 56, sel ? rgba(114, 72, 26) : rgba(38, 30, 22),
-                        sel ? colGoldHi : rgba(144, 116, 60), 240);
-          drawTextCentered(fb, sx + 55, 482, kTools[tid].shortCode, sel ? colGoldHi : colGold, 2);
-          // Second short label trimmed cleanly
-          char lbl[12];
-          std::snprintf(lbl, sizeof(lbl), "%.9s", kTools[tid].name);
-          drawTextCentered(fb, sx + 55, 504, lbl, sel ? colCream : rgba(198, 184, 154), 1);
+          drawBoxBorder(sysFB, sx, 469, 112, 64, sel ? rgba(122, 76, 28) : colPanelHi,
+                        sel ? colGoldHi : colGoldDim, 248);
+          drawToolIcon(sysFB, sx + 43, 474, tid, playerColor);
+          drawTextCentered(sysFB, sx + 56, 511, kTools[tid].shortCode, sel ? colGoldHi : colCream, 2);
         }
       }
     }
 
-    // Toast notification banner
     if (toastTimer > 0.0f && toastMsg[0] != '\0' && !photoMode) {
-      int tw = measureTextWidth(toastMsg, 2) + 28;
+      int tw = measureTextWidth(toastMsg, 2) + 32;
       int tx = (SCREEN_W - tw) / 2;
-      drawBoxBorder(fb, tx, 52, tw, 30, rgba(24, 18, 12), colGoldHi, 235);
-      drawTextCentered(fb, SCREEN_W / 2, 60, toastMsg, colGoldHi, 2);
+      drawMedievalPanel(sysFB, tx, 56, tw, 32, rgba(22, 16, 10), colGoldHi, colGold, 244);
+      drawTextCentered(sysFB, SCREEN_W / 2, 65, toastMsg, colGoldHi, 2);
     }
 
-    // Present framebuffer to PS Vita screen
+    // Sequential burst copy cached sysFB -> CDRAM framebuffer, then flip!
+    uint32_t* cdramOut = cdramPtrs[fbIdx];
+    std::memcpy(cdramOut, sysFB, FB_BYTES_SINGLE);
+
     SceDisplayFrameBuf frameBuf{};
     frameBuf.size = sizeof(frameBuf);
-    frameBuf.base = fb;
+    frameBuf.base = cdramOut;
     frameBuf.pitch = DISPLAY_STRIDE;
     frameBuf.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
     frameBuf.width = SCREEN_W;

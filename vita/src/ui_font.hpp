@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
+#include <cmath>
 
 constexpr int SCREEN_W = 960;
 constexpr int SCREEN_H = 544;
@@ -29,9 +30,10 @@ inline void drawRect(uint32_t* fb, int x, int y, int w, int h, uint32_t col, uin
   int y1 = std::min(SCREEN_H, y + h);
   if (x0 >= x1 || y0 >= y1) return;
   if (alpha == 255) {
+    uint32_t solid = col | 0xFF000000U;
     for (int py = y0; py < y1; ++py) {
       uint32_t* row = fb + py * SCREEN_W;
-      for (int px = x0; px < x1; ++px) row[px] = col;
+      for (int px = x0; px < x1; ++px) row[px] = solid;
     }
   } else {
     for (int py = y0; py < y1; ++py) {
@@ -41,12 +43,55 @@ inline void drawRect(uint32_t* fb, int x, int y, int w, int h, uint32_t col, uin
   }
 }
 
-inline void drawBoxBorder(uint32_t* fb, int x, int y, int w, int h, uint32_t fill, uint32_t border, uint8_t fillAlpha = 220) {
+inline void drawLine2D(uint32_t* fb, int x0, int y0, int x1, int y1, uint32_t col) {
+  int dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+  int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+  int err = dx + dy;
+  while (true) {
+    if (x0 >= 0 && x0 < SCREEN_W && y0 >= 0 && y0 < SCREEN_H) {
+      fb[y0 * SCREEN_W + x0] = col | 0xFF000000U;
+    }
+    if (x0 == x1 && y0 == y1) break;
+    int e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+}
+
+inline void drawCircle2D(uint32_t* fb, int cx, int cy, int r, uint32_t col) {
+  int r2 = r * r;
+  for (int dy = -r; dy <= r; ++dy) {
+    int py = cy + dy;
+    if (py < 0 || py >= SCREEN_H) continue;
+    for (int dx = -r; dx <= r; ++dx) {
+      if (dx * dx + dy * dy <= r2) {
+        int px = cx + dx;
+        if (px >= 0 && px < SCREEN_W) fb[py * SCREEN_W + px] = col | 0xFF000000U;
+      }
+    }
+  }
+}
+
+inline void drawBoxBorder(uint32_t* fb, int x, int y, int w, int h, uint32_t fill, uint32_t border, uint8_t fillAlpha = 232) {
   drawRect(fb, x, y, w, h, fill, fillAlpha);
   drawRect(fb, x, y, w, 2, border, 255);
   drawRect(fb, x, y + h - 2, w, 2, border, 255);
   drawRect(fb, x, y, 2, h, border, 255);
   drawRect(fb, x + w - 2, y, 2, h, border, 255);
+}
+
+inline void drawMedievalPanel(uint32_t* fb, int x, int y, int w, int h,
+                              uint32_t fill, uint32_t outerBorder, uint32_t innerAccent, uint8_t alpha = 236) {
+  drawBoxBorder(fb, x, y, w, h, fill, outerBorder, alpha);
+  if (w > 8 && h > 8) {
+    drawRect(fb, x + 3, y + 3, w - 6, 1, innerAccent, 220);
+    drawRect(fb, x + 3, y + h - 4, w - 6, 1, innerAccent, 220);
+    // Gold corner studs
+    drawRect(fb, x, y, 5, 5, outerBorder, 255);
+    drawRect(fb, x + w - 5, y, 5, 5, outerBorder, 255);
+    drawRect(fb, x, y + h - 5, 5, 5, outerBorder, 255);
+    drawRect(fb, x + w - 5, y + h - 5, 5, 5, outerBorder, 255);
+  }
 }
 
 // Compact 5x7 ASCII + Spanish uppercase/symbol bitmap font
@@ -110,9 +155,10 @@ inline const uint8_t* lookupGlyph(char c) {
     {'%', {0x19,0x1A,0x02,0x04,0x08,0x0B,0x13}},
     {'#', {0x0A,0x0A,0x1F,0x0A,0x1F,0x0A,0x0A}},
     {'*', {0x00,0x15,0x0E,0x1F,0x0E,0x15,0x00}},
-    {'^', {0x04,0x0A,0x11,0x00,0x00,0x00,0x00}},
+    {'|', {0x04,0x04,0x04,0x04,0x04,0x04,0x04}},
+    {'<', {0x02,0x04,0x08,0x10,0x08,0x04,0x02}},
+    {'>', {0x08,0x04,0x02,0x01,0x02,0x04,0x08}},
     {'=', {0x00,0x00,0x1F,0x00,0x1F,0x00,0x00}},
-    {'_', {0x00,0x00,0x00,0x00,0x00,0x00,0x1F}},
   };
   for (const auto& g : kTable) {
     if (g.ch == c) return g.rows;
@@ -124,7 +170,6 @@ inline void drawText(uint32_t* fb, int x, int y, const char* txt, uint32_t col, 
   int cx = x;
   for (const char* p = txt; *p; ++p) {
     uint8_t ch = (uint8_t)*p;
-    // Basic UTF-8 fold for Spanish accents (C3 A1..BC)
     if (ch == 0xC3 && p[1]) {
       uint8_t b2 = (uint8_t)p[1];
       ++p;
@@ -141,7 +186,7 @@ inline void drawText(uint32_t* fb, int x, int y, const char* txt, uint32_t col, 
       uint8_t bits = rows[ry];
       for (int rx = 0; rx < 5; ++rx) {
         if (bits & (1 << (4 - rx))) {
-          if (shadow) drawRect(fb, cx + rx * scale + 1, y + ry * scale + 1, scale, scale, rgba(14, 10, 6));
+          if (shadow) drawRect(fb, cx + rx * scale + 1, y + ry * scale + 1, scale, scale, rgba(12, 8, 5));
           drawRect(fb, cx + rx * scale, y + ry * scale, scale, scale, col);
         }
       }
@@ -164,19 +209,23 @@ inline void drawTextCentered(uint32_t* fb, int cx, int y, const char* txt, uint3
   drawText(fb, cx - w / 2, y, txt, col, scale, true);
 }
 
-// Draw Vita button badge: X (Cross), T (Triangle), O (Circle), S (Square)
 inline void drawVitaButtonIcon(uint32_t* fb, int x, int y, char sym, uint32_t col) {
-  drawBoxBorder(fb, x, y, 16, 16, rgba(28, 22, 16), col, 240);
+  drawCircle2D(fb, x + 9, y + 9, 9, rgba(24, 18, 13));
+  drawBoxBorder(fb, x, y, 18, 18, rgba(32, 24, 17), col, 255);
   if (sym == 'X') {
-    drawText(fb, x + 3, y + 2, "X", col, 2, false);
+    drawLine2D(fb, x + 4, y + 4, x + 13, y + 13, col);
+    drawLine2D(fb, x + 13, y + 4, x + 4, y + 13, col);
   } else if (sym == 'O') {
-    drawText(fb, x + 3, y + 2, "O", col, 2, false);
+    drawRect(fb, x + 4, y + 4, 10, 2, col);
+    drawRect(fb, x + 4, y + 12, 10, 2, col);
+    drawRect(fb, x + 4, y + 4, 2, 10, col);
+    drawRect(fb, x + 12, y + 4, 2, 10, col);
   } else if (sym == 'T') {
-    drawRect(fb, x + 7, y + 3, 2, 2, col);
-    drawRect(fb, x + 5, y + 6, 6, 2, col);
-    drawRect(fb, x + 3, y + 9, 10, 3, col);
+    drawLine2D(fb, x + 9, y + 4, x + 4, y + 13, col);
+    drawLine2D(fb, x + 9, y + 4, x + 14, y + 13, col);
+    drawRect(fb, x + 4, y + 13, 11, 2, col);
   } else if (sym == 'S') {
-    drawRect(fb, x + 4, y + 4, 8, 8, col);
-    drawRect(fb, x + 6, y + 6, 4, 4, rgba(28, 22, 16));
+    drawRect(fb, x + 4, y + 4, 10, 10, col);
+    drawRect(fb, x + 6, y + 6, 6, 6, rgba(32, 24, 17));
   }
 }
