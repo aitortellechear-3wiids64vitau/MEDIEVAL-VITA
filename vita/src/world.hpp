@@ -150,6 +150,15 @@ struct Villager {
   float waitTimer = 0.0f;
 };
 
+struct PeerMarker {
+  bool active = false;
+  float x = 192.0f;
+  float z = 192.0f;
+  uint8_t colorIdx = 1;
+  bool isKing = false;
+  char name[16]{};
+};
+
 struct KingdomWorld {
   uint8_t tileType[WORLD_SIZE * WORLD_SIZE]{};
   int16_t heightQ[WORLD_SIZE * WORLD_SIZE]{}; // height in cm (height = heightQ * 0.01f)
@@ -178,7 +187,7 @@ struct KingdomWorld {
   inline void setHeight(int gx, int gz, float h) {
     if (!inBounds(gx, gz)) return;
     int32_t q = (int32_t)std::round(h * 100.0f);
-    q = std::clamp(q, -150, 1400);
+    q = std::clamp<int32_t>(q, static_cast<int32_t>(-150), static_cast<int32_t>(1400));
     heightQ[idx(gx, gz)] = (int16_t)q;
   }
 
