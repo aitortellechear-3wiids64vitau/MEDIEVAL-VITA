@@ -203,11 +203,8 @@ struct AudioWiiU {
       off.data = buf;
       AXSetVoiceOffsets(v, &off);
 
-      uint32_t ratio = (uint32_t)(((uint64_t)SAMPLE_RATE << 16) / 48000ULL);
       AXSetVoiceSrcType(v, AX_VOICE_SRC_TYPE_LINEAR);
-      AXVoiceSrc src{};
-      src.ratio = ratio;
-      AXSetVoiceSrc(v, &src);
+      AXSetVoiceSrcRatio(v, (float)SAMPLE_RATE / 48000.0f);
       AXSetVoiceState(v, AX_VOICE_STATE_PLAYING);
     };
 

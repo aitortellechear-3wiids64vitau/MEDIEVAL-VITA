@@ -155,7 +155,7 @@ struct VitaNetManager {
 
   static void setNonBlocking(int sock) {
     int nbio = 1;
-    sceNetSetsockopt(sock, SCE_NET_SOL_SOCKET, SCE_NET_SO_NBIO, &nbio, sizeof(nbio));
+    sceNetSetsockopt(sock, SCE_NET_SOL_SOCKET, SCE_NET_SO_NBIO, &nbio, (unsigned int)sizeof(nbio));
   }
 
   bool startHost() {
@@ -169,7 +169,7 @@ struct VitaNetManager {
     }
 
     int reuse = 1;
-    sceNetSetsockopt(listenSock, SCE_NET_SOL_SOCKET, SCE_NET_SO_REUSEADDR, &reuse, sizeof(reuse));
+    sceNetSetsockopt(listenSock, SCE_NET_SOL_SOCKET, SCE_NET_SO_REUSEADDR, &reuse, (unsigned int)sizeof(reuse));
     setNonBlocking(listenSock);
 
     SceNetSockaddrIn sa{};
@@ -178,7 +178,7 @@ struct VitaNetManager {
     sa.sin_port = sceNetHtons(NET_PORT);
     sa.sin_addr.s_addr = 0; // INADDR_ANY
 
-    if (sceNetBind(listenSock, (const SceNetSockaddr*)&sa, sizeof(sa)) < 0 ||
+    if (sceNetBind(listenSock, (const SceNetSockaddr*)&sa, (unsigned int)sizeof(sa)) < 0 ||
         sceNetListen(listenSock, 2) < 0) {
       closeSockets();
       std::snprintf(statusMsg, sizeof(statusMsg), "FALLO BIND/LISTEN");
@@ -211,7 +211,7 @@ struct VitaNetManager {
     sa.sin_port = sceNetHtons(NET_PORT);
     sceNetInetPton(SCE_NET_AF_INET, ipStr, &sa.sin_addr);
 
-    int rc = sceNetConnect(peerSock, (const SceNetSockaddr*)&sa, sizeof(sa));
+    int rc = sceNetConnect(peerSock, (const SceNetSockaddr*)&sa, (unsigned int)sizeof(sa));
     role = ROLE_CLIENT;
     connecting = true;
     connected = false;
@@ -229,7 +229,7 @@ struct VitaNetManager {
 
   bool sendPacket(const NetPacket& pkt) {
     if (peerSock < 0 || (!connected && !connecting)) return false;
-    int sent = sceNetSend(peerSock, &pkt, sizeof(pkt), 0);
+    int sent = sceNetSend(peerSock, &pkt, (unsigned int)sizeof(pkt), 0);
     return sent == (int)sizeof(pkt);
   }
 
@@ -296,7 +296,7 @@ struct VitaNetManager {
     // 1) Host accepting incoming guest
     if (role == ROLE_HOST && listenSock >= 0 && peerSock < 0) {
       SceNetSockaddrIn cliAddr{};
-      SceNetSocklen_t cliLen = sizeof(cliAddr);
+      unsigned int cliLen = (unsigned int)sizeof(cliAddr);
       int ns = sceNetAccept(listenSock, (SceNetSockaddr*)&cliAddr, &cliLen);
       if (ns >= 0) {
         peerSock = ns;
@@ -323,7 +323,7 @@ struct VitaNetManager {
       probe.a = localColor;
       probe.gx = (int16_t)std::clamp((int)std::round(localX), 0, WORLD_SIZE - 1);
       probe.gz = (int16_t)std::clamp((int)std::round(localZ), 0, WORLD_SIZE - 1);
-      int r = sceNetSend(peerSock, &probe, sizeof(probe), 0);
+      int r = sceNetSend(peerSock, &probe, (unsigned int)sizeof(probe), 0);
       if (r == (int)sizeof(probe)) {
         connected = true;
         connecting = false;
@@ -378,7 +378,7 @@ struct VitaNetManager {
     if (peerSock >= 0 && connected) {
       int space = (int)sizeof(rxBuf) - rxLen;
       if (space > 0) {
-        int n = sceNetRecv(peerSock, rxBuf + rxLen, space, 0);
+        int n = sceNetRecv(peerSock, rxBuf + rxLen, (unsigned int)space, 0);
         if (n > 0) {
           rxLen += n;
         } else if (n == 0) {

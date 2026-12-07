@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: devkitpro/devkitarm:latest
+      options: --user root
     steps:
       - name: Descargar código
         uses: actions/checkout@v6
@@ -24,8 +25,12 @@ jobs:
           export DEVKITPRO=/opt/devkitpro
           export DEVKITARM=/opt/devkitpro/devkitARM
           export PATH="$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH"
-          if ! command -v make >/dev/null 2>&1; then apt-get update && apt-get install -y make; fi
-          dkp-pacman -Sy --needed --noconfirm 3ds-dev || true
+          if ! command -v make >/dev/null 2>&1; then
+            apt-get update && apt-get install -y --no-install-recommends make
+          fi
+          if [ ! -d "$DEVKITPRO/libctru" ]; then
+            dkp-pacman -Sy --needed --noconfirm 3ds-dev
+          fi
           make -C 3ds -j"$(nproc)"
           ls -lh 3ds/ReinoDeBolsillo.3dsx
 
@@ -41,6 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: devkitpro/devkitppc:latest
+      options: --user root
     steps:
       - name: Descargar código
         uses: actions/checkout@v6
@@ -52,10 +58,23 @@ jobs:
           export DEVKITPPC=/opt/devkitpro/devkitPPC
           export WUT_ROOT=/opt/devkitpro/wut
           export PATH="$DEVKITPRO/tools/bin:$DEVKITPPC/bin:$PATH"
-          if ! command -v cmake >/dev/null 2>&1; then apt-get update && apt-get install -y cmake make; fi
-          dkp-pacman -Sy --needed --noconfirm wiiu-dev wut-tools || true
-          cmake -S wiiu -B build-wiiu -DCMAKE_BUILD_TYPE=Release
+          if ! command -v cmake >/dev/null 2>&1; then
+            apt-get update && apt-get install -y --no-install-recommends cmake make
+          fi
+          if [ ! -f "$DEVKITPRO/wut/share/wut.toolchain.cmake" ]; then
+            dkp-pacman -Sy --needed --noconfirm wiiu-dev wut-tools
+          fi
+          cmake -S wiiu -B build-wiiu \
+            -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/wut/share/wut.toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=Release
           cmake --build build-wiiu -j"$(nproc)"
+          if [ ! -f build-wiiu/ReinoDeBolsillo.wuhb ] && command -v wuhbtool >/dev/null 2>&1; then
+            wuhbtool build-wiiu/ReinoDeBolsillo.rpx build-wiiu/ReinoDeBolsillo.wuhb \
+              --name="Reino de Bolsillo" \
+              --short-name="Reino" \
+              --author="MEDIEVAL-VITA" \
+              --icon="wiiu/icon.png"
+          fi
           ls -lh build-wiiu/ReinoDeBolsillo.rpx build-wiiu/ReinoDeBolsillo.wuhb
 
       - name: Subir WUHB y RPX a Actions Artifacts

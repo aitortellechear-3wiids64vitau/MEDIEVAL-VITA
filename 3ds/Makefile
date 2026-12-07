@@ -13,27 +13,26 @@ include $(DEVKITARM)/3ds_rules
 TARGET		:=	ReinoDeBolsillo
 BUILD		:=	build
 SOURCES		:=	source
-DATA		:=	data
+DATA		:=
 INCLUDES	:=	../native_shared
 
 APP_TITLE	:=	Reino de Bolsillo
 APP_DESCRIPTION	:=	Constructor Medieval 3D Dual-Screen
 APP_AUTHOR	:=	MEDIEVAL-VITA
-APP_ICON	:=	icon.png
+APP_ICON	:=	$(CURDIR)/icon.png
 
 #---------------------------------------------------------------------------------
 ARCH	:=	-march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
-CFLAGS	:=	-g -Wall -O2 -mword-relocations \
+CFLAGS	=	-g -Wall -O2 -mword-relocations \
 			-ffunction-sections $(ARCH) $(INCLUDE) -D__3DS__
 
-CXXFLAGS	:=	$(CFLAGS) -std=c++17 -fno-rtti -fno-exceptions -Wall -Wextra -Wno-unused-parameter
+CXXFLAGS =	$(CFLAGS) -std=c++17 -fno-rtti -fno-exceptions -Wall -Wextra -Wno-unused-parameter
 
-ASFLAGS	:=	-g $(ARCH)
-LDFLAGS	:=	-specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
+ASFLAGS	=	-g $(ARCH)
+LDFLAGS	=	-specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
 LIBS	:=	-lctru -lm
-
 LIBDIRS	:=	$(CTRULIB)
 
 #---------------------------------------------------------------------------------
@@ -41,6 +40,7 @@ ifneq ($(BUILD),$(notdir $(CURDIR)))
 
 export OUTPUT	:=	$(CURDIR)/$(TARGET)
 export TOPDIR	:=	$(CURDIR)
+export APP_ICON	:=	$(CURDIR)/icon.png
 
 export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) \
 					$(foreach dir,$(DATA),$(CURDIR)/$(dir))
@@ -50,16 +50,12 @@ export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
-PICAFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.v.pica)))
-SHLISTFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.shlist)))
-BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
+BINFILES	:=
 
 export LD	:=	$(CXX)
 export OFILES_SOURCES := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
-export OFILES_BIN := $(addsuffix .o,$(BINFILES)) $(PICAFILES:.v.pica=.shbin.o) $(SHLISTFILES:.shlist=.shbin.o)
-export OFILES := $(OFILES_BIN) $(OFILES_SOURCES)
-export HFILES := $(PICAFILES:.v.pica=_shbin.h) $(SHLISTFILES:.shlist=_shbin.h) \
-				 $(addsuffix .h,$(subst .,_,$(BINFILES)))
+export OFILES := $(OFILES_SOURCES)
+export HFILES :=
 
 export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 					$(foreach dir,$(LIBDIRS),-I$(dir)/include) \
@@ -68,10 +64,6 @@ export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 
 export BUILD_DEPS := $(DEPSDIR)
-
-ifeq ($(strip $(APP_ICON)),)
-	export APP_ICON := $(TOPDIR)/icon.png
-endif
 
 .PHONY: $(BUILD) clean all
 

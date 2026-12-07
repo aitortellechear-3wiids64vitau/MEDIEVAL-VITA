@@ -9,7 +9,6 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
 endif()
 
 project(ReinoDeBolsillo LANGUAGES C CXX)
-include("${WUT_ROOT}/share/wut.cmake" OPTIONAL)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,27 +22,34 @@ target_include_directories(${PROJECT_NAME} PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../native_shared"
 )
 
-target_link_libraries(${PROJECT_NAME}
+target_link_libraries(${PROJECT_NAME} PRIVATE
   m
 )
 
 wut_create_rpx(${PROJECT_NAME})
 
-find_program(WUHBT_EXE wuhbtool PATHS "$ENV{DEVKITPRO}/tools/bin" NO_DEFAULT_PATH)
-if(NOT WUHBT_EXE)
-  find_program(WUHBT_EXE wuhbtool)
-endif()
-
-if(WUHBT_EXE)
-  add_custom_target(${PROJECT_NAME}_wuhb ALL
-    COMMAND "${WUHBT_EXE}"
-      "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.rpx"
-      "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.wuhb"
-      --name="Reino de Bolsillo"
-      --short-name="Reino"
-      --author="MEDIEVAL-VITA"
-      --icon="${CMAKE_CURRENT_SOURCE_DIR}/icon.png"
-    DEPENDS ${PROJECT_NAME}
-    COMMENT "Packaging ReinoDeBolsillo.wuhb for Wii U Aroma"
+if(COMMAND wut_create_wuhb)
+  wut_create_wuhb(${PROJECT_NAME}
+    NAME "Reino de Bolsillo"
+    SHORTNAME "Reino"
+    AUTHOR "MEDIEVAL-VITA"
+    ICON "${CMAKE_CURRENT_SOURCE_DIR}/icon.png"
   )
+else()
+  find_program(WUHBT_EXE wuhbtool PATHS "$ENV{DEVKITPRO}/tools/bin" NO_DEFAULT_PATH)
+  if(NOT WUHBT_EXE)
+    find_program(WUHBT_EXE wuhbtool)
+  endif()
+  if(WUHBT_EXE)
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+      COMMAND "${WUHBT_EXE}"
+        "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.rpx"
+        "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.wuhb"
+        --name="Reino de Bolsillo"
+        --short-name="Reino"
+        --author="MEDIEVAL-VITA"
+        --icon="${CMAKE_CURRENT_SOURCE_DIR}/icon.png"
+      COMMENT "Packaging ReinoDeBolsillo.wuhb for Wii U Aroma"
+    )
+  endif()
 endif()
