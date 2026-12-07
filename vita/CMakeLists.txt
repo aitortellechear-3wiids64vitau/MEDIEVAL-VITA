@@ -23,6 +23,11 @@ add_executable(${PROJECT_NAME}
   src/main.cpp
 )
 
+target_include_directories(${PROJECT_NAME} PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../native_shared"
+)
+
 target_link_libraries(${PROJECT_NAME}
   SceDisplay_stub
   SceCtrl_stub
@@ -34,6 +39,9 @@ target_link_libraries(${PROJECT_NAME}
   SceKernelThreadMgr_stub
   SceProcessmgr_stub
   SceLibKernel_stub
+  SceNet_stub
+  SceNetCtl_stub
+  SceSysmodule_stub
   m
 )
 

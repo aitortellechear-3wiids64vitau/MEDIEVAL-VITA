@@ -1,49 +1,29 @@
-# Reino de Bolsillo — Constructor Medieval 3D (PS Vita Nativo + Web 960×544)
+# Reino de Bolsillo — Constructor Medieval 3D (PS Vita, Nintendo 3DS, Wii U y Web)
 
-Juego de construcción de ciudades medievales en 3D con mundo natural de **384×384** (ríos, lagos, cordilleras nevadas, desierto y bosques silvestres), **modo Rey a caballo** con colisiones físicas, **Panel Táctil Trasero de PS Vita** y música ambiental medieval D-Dorian + SFX.
+Juego de construcción de ciudades medievales en 3D con mundo natural de **384×384** (ríos, lagos, cordilleras nevadas, desierto y bosques silvestres), **27 herramientas de construcción**, **Modo Rey a caballo** con colisiones físicas, **audio D-Dorian acústico + SFX**, y **Multijugador Wi-Fi LAN**.
 
-Incluye **dos versiones completas**:
-1. **Juego nativo PS Vita (`.vpk` en `/vita/`)**: C++17 puro con VitaSDK (`SceDisplay`, `SceCtrl`, `SceTouch` frontal/trasero, `SceAudioOut`, guardado en `ux0:data/ReinoDeBolsillo/reino.bin`). No requiere `libshacccg.suprx`.
-2. **Prototipo Web 3D (`index.html`)**: Versión Three.js con salas privadas multijugador y compatibilidad navegador/móvil.
+Incluye **cuatro versiones completas**:
+1. **PS Vita (`.vpk` en `/vita/`)**: C++17 nativo con VitaSDK, Panel Táctil Frontal/Trasero, audio 48 kHz sin cortes, **Multijugador Wi-Fi LAN (Host / Unirse / Bot IA)** y guardado en `ux0:data/ReinoDeBolsillo/reino.bin`.
+2. **Nintendo 3DS (`.3dsx` en `/3ds/`)**: Doble pantalla nativa (Superior 3D 400×240 + Táctil Inferior 320×240 con minimapa e iconos 26×26), audio DSP `ndsp`, soporte Circle Pad / C-Stick y guardado en `sdmc:/3ds/ReinoDeBolsillo/reino.bin`.
+3. **Nintendo Wii U (`.wuhb` y `.rpx` en `/wiiu/`)**: Salida simultánea GamePad + TV (`OSScreen`), controles táctiles VPAD, audio `sndcore2` y guardado en SD (`wiiu/ReinoDeBolsillo/reino.bin`).
+4. **Versión Web 3D (`index.html`)**: Three.js jugable en navegador.
 
-## Descargar o Compilar el `.vpk` de PS Vita en GitHub
+## Descargas Automáticas (GitHub Actions + Releases)
+Al subir cambios a `main` o `master`, GitHub compila automáticamente las 3 consolas:
+- **PS Vita (`ReinoDeBolsillo.vpk`)**: en **Releases → `vpk-latest`** o **Actions → `ReinoDeBolsillo-PSVita-VPK`**. Copia el `.vpk` a `ux0:` e instálalo con **VitaShell**.
+- **Nintendo 3DS (`ReinoDeBolsillo.3dsx`)**: en **Releases → `consoles-latest`** o **Actions → `ReinoDeBolsillo-3DS`**. Cópialo a `sdmc:/3ds/ReinoDeBolsillo.3dsx` y ábrelo con **Homebrew Launcher**.
+- **Nintendo Wii U (`ReinoDeBolsillo.wuhb` / `.rpx`)**: en **Releases → `consoles-latest`** o **Actions → `ReinoDeBolsillo-WiiU`**. Copia `.wuhb` a `sdmc:/wiiu/apps/` (Aroma) o `.rpx` (Tiramisu/Cemu).
 
-### Opción Automática (GitHub Actions + Releases)
-1. Sube este proyecto a tu repositorio en GitHub (`main` o `master`).
-2. GitHub ejecutará automáticamente `.github/workflows/build-vita-vpk.yml` usando `vitasdk/vitasdk:latest`.
-3. Descarga **`ReinoDeBolsillo.vpk`** directamente desde:
-   - La sección **Releases → `vpk-latest`** de tu repositorio, o
-   - La pestaña **Actions → Compilar PS Vita VPK → Artifacts → `ReinoDeBolsillo-PSVita-VPK`**.
-4. Copia `ReinoDeBolsillo.vpk` a `ux0:` en tu PS Vita e instálalo con **VitaShell**.
+## Multijugador Wi-Fi LAN en PS Vita
+- Pulsa el botón **`SALA`** en la barra superior (o desde el Menú de Pausa).
+- **Anfitrión (Host):** pulsa **`CREAR SALA`** y comparte tu IP local o Código de Sala (`VITA-XXXX`).
+- **Invitado (Join):** ajusta la IP del anfitrión con D-Pad o tocando las casillas y pulsa **`UNIRSE A IP`**.
+- **Modo Solo / Bot Compañero IA:** activa el bot aliado dentro de `SALA` para probar la construcción cooperativa en solitario.
 
-### Compilación local del `.vpk` (con VitaSDK instalado)
-```bash
-cmake -S vita -B build-vita -DCMAKE_BUILD_TYPE=Release
-cmake --build build-vita -j
-```
-El paquete instalable quedará generado en `build-vita/ReinoDeBolsillo.vpk`.
-
-## Cómo compilar la versión Web en GitHub
-
-### Opción 1 — Automático con GitHub Actions (sin instalar nada en tu PC)
-1. En **Settings → Pages → Build and deployment → Source**, selecciona **GitHub Actions**.
-2. El workflow `.github/workflows/deploy.yml` compila con `npm run build`, publica en **GitHub Pages** y guarda el `.zip` en **Artifacts → `reino-de-bolsillo-dist`**.
-
-### Opción 2 — Compilación local Web
-```bash
-npm install
-npm run build
-```
-La compilación lista para subir queda generada en la carpeta `dist/`.
-
-## Controles (PS Vita / Teclado + Ratón / Táctil)
-- **Stick Izq / `WASD` / Flechas / Panel Trasero (`T`):** Mover cámara o caminar/galopar con El Rey
-- **Stick Der / `IJKL` / Clic derecho:** Orbitar cámara 360° e inclinar
-- **Gatillos L/R / Rueda / `+` `-` / Barra zoom trasera:** Zoom
-- **Botón ✕ / Clic Izquierdo / `Enter`:** Colocar edificio o pintar terreno
-- **Botón △ / `R`:** Rotar pieza 90°
-- **Botón ○ / `Esc` / `Retroceso`:** Modo demolición (edificios y flora silvestre)
-- **Botón □ / `Tab`:** Modo Foto (ocultar/mostrar HUD)
-- **`F`:** Alternar entre **Modo Arquitecto** y **Modo Rey**
-- **`H`:** Montar / Desmontar del Caballo Real (`Shift` para galopar)
-- **`M`:** Activar / Pausar música ambiental medieval
+## Controles Principales
+- **Stick Izquierdo / Circle Pad:** Mover cursor de construcción o cabalgar con El Rey
+- **Stick Derecho / C-Stick / Gatillos L-R:** Orbitar e inclinar cámara 3D
+- **✕ / Botón A:** Colocar edificio o pintar terreno continuo
+- **△ / Botón X:** Rotar pieza 90°
+- **○ / Botón B:** Alternar modo demolición (o galopar a caballo en Modo Rey)
+- **START / Botón Y:** Alternar entre Modo Arquitecto y Modo Rey (SELECT / MINUS para montar a caballo)

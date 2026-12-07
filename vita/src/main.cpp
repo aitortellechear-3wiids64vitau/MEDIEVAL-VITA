@@ -14,6 +14,7 @@
 #include "world.hpp"
 #include "models.hpp"
 #include "audio_vita.hpp"
+#include "net_vita.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -39,7 +40,8 @@ constexpr int MINIMAP_SZ = 76;
 enum ScreenState : uint8_t {
   STATE_TITLE = 0,
   STATE_PLAYING,
-  STATE_MENU
+  STATE_MENU,
+  STATE_MULTIPLAYER
 };
 
 struct SaveHeader {
@@ -220,11 +222,13 @@ int main() {
   static KingdomWorld world;
   static Renderer3D renderer;
   static VitaAudioEngine audio;
+  static VitaNetManager net;
 
   renderer.init(zBuffer);
   world.generateNaturalWorld(4219U);
   rebuildMinimapCache(world, minimapCache);
   audio.start();
+  int netSelOctet = 3; // 0..3 IP octet selector in STATE_MULTIPLAYER
 
   // Game state
   ScreenState screen = STATE_TITLE;
@@ -273,6 +277,7 @@ int main() {
     lastPaintGz = gz;
     if (demolishMode) {
       if (world.demolishAt(gx, gz)) {
+        net.sendDemolish(gx, gz);
         audio.triggerSfx(2);
         if (!allowPaintOnly) showToast("ELEMENTO DEMOLIDO");
       }
@@ -280,6 +285,7 @@ int main() {
     }
     bool founded = false;
     world.applyToolAt(gx, gz, selectedTool, buildRot, playerColor, &founded);
+    net.sendTool(gx, gz, selectedTool, buildRot, playerColor);
     if (selectedTool <= TOOL_WATER) {
       minimapCache[(gz * MINIMAP_SZ / WORLD_SIZE) * MINIMAP_SZ + (gx * MINIMAP_SZ / WORLD_SIZE)] =
         (selectedTool == TOOL_WATER) ? rgba(42, 114, 186) :
@@ -408,14 +414,15 @@ int main() {
         }
         screen = STATE_PLAYING;
       } else if (justPressed(SCE_CTRL_SQUARE) || hitMenuBtn(272)) {
-        bool m = !audio.musicEnabled.load();
-        audio.musicEnabled.store(m);
+        bool m = !audio.isMusicEnabled();
+        audio.setMusicEnabled(m);
         showToast(m ? "MUSICA MEDIEVAL ACTIVADA" : "MUSICA EN PAUSA");
       } else if (justPressed(SCE_CTRL_SELECT) || hitMenuBtn(318)) {
         playerColor = (uint8_t)((playerColor + 1) % 6);
         audio.triggerSfx(3);
       } else if (justPressed(SCE_CTRL_RTRIGGER) || hitMenuBtn(364)) {
-        resDiv = (resDiv == 1) ? 2 : 1;
+        net.initSystemNet();
+        screen = STATE_MULTIPLAYER;
         audio.triggerSfx(3);
       } else if (hitMenuBtn(410)) {
         world.generateNaturalWorld(world.seed + 1337U);
@@ -427,6 +434,71 @@ int main() {
         screen = STATE_PLAYING;
       } else if (hitMenuBtn(456)) {
         appRunning = false;
+      }
+    } else if (screen == STATE_MULTIPLAYER) {
+      bool touchTap = (frontTouch.reportNum > 0 && !frontWasDown);
+      float tx = touchTap ? frontTouch.report[0].x * 0.5f : -1.0f;
+      float ty = touchTap ? frontTouch.report[0].y * 0.5f : -1.0f;
+      frontWasDown = (frontTouch.reportNum > 0);
+
+      if (justPressed(SCE_CTRL_LEFT))  netSelOctet = (netSelOctet + 3) % 4;
+      if (justPressed(SCE_CTRL_RIGHT)) netSelOctet = (netSelOctet + 1) % 4;
+      if (justPressed(SCE_CTRL_UP))    net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 1) & 255);
+      if (justPressed(SCE_CTRL_DOWN))  net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 255) & 255);
+      if (justPressed(SCE_CTRL_RTRIGGER)) net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 10) & 255);
+      if (justPressed(SCE_CTRL_LTRIGGER)) net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 246) & 255);
+
+      if (touchTap) {
+        // Select IP octet boxes (y: 194..232)
+        if (ty >= 194 && ty <= 232) {
+          for (int k = 0; k < 4; ++k) {
+            int ox = 250 + k * 120;
+            if (tx >= ox && tx <= ox + 96) {
+              netSelOctet = k;
+              audio.triggerSfx(3);
+            }
+          }
+        }
+        // Tactile -10 / -1 / +1 / +10 buttons (y: 242..276)
+        if (ty >= 242 && ty <= 276) {
+          if (tx >= 250 && tx <= 350) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 246) & 255); audio.triggerSfx(3); }
+          else if (tx >= 360 && tx <= 460) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 255) & 255); audio.triggerSfx(3); }
+          else if (tx >= 496 && tx <= 596) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 1) & 255); audio.triggerSfx(3); }
+          else if (tx >= 606 && tx <= 706) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 10) & 255); audio.triggerSfx(3); }
+        }
+      }
+
+      bool hitHost = justPressed(SCE_CTRL_CROSS) || (touchTap && tx >= 230 && tx <= 470 && ty >= 294 && ty <= 334);
+      bool hitJoin = justPressed(SCE_CTRL_TRIANGLE) || (touchTap && tx >= 490 && tx <= 730 && ty >= 294 && ty <= 334);
+      bool hitBot  = justPressed(SCE_CTRL_SQUARE) || (touchTap && tx >= 230 && tx <= 730 && ty >= 346 && ty <= 384);
+      bool hitDisc = (touchTap && tx >= 230 && tx <= 470 && ty >= 396 && ty <= 434);
+      bool hitBack = justPressed(SCE_CTRL_CIRCLE) || justPressed(SCE_CTRL_START) || (touchTap && tx >= 490 && tx <= 730 && ty >= 396 && ty <= 434);
+
+      if (hitHost) {
+        if (net.startHost()) { audio.triggerSfx(4); showToast("SALA CREADA - COMPARTE TU IP"); }
+        else showToast(net.statusMsg);
+      } else if (hitJoin) {
+        if (net.startJoin()) { audio.triggerSfx(3); screen = STATE_PLAYING; showToast(net.statusMsg); }
+        else showToast(net.statusMsg);
+      } else if (hitBot) {
+        net.aiBotEnabled = !net.aiBotEnabled;
+        if (net.aiBotEnabled) {
+          net.remotePeer.x = std::clamp(camX + 3.0f, 4.0f, (float)(WORLD_SIZE - 5));
+          net.remotePeer.z = std::clamp(camZ + 2.0f, 4.0f, (float)(WORLD_SIZE - 5));
+          net.aiGoalX = net.remotePeer.x;
+          net.aiGoalZ = net.remotePeer.z;
+          audio.triggerSfx(4);
+          showToast("ALIADO IA EN EL REINO");
+        } else {
+          showToast("BOT ALIADO DESACTIVADO");
+        }
+      } else if (hitDisc) {
+        net.disconnect();
+        net.aiBotEnabled = false;
+        showToast("DESCONECTADO");
+      } else if (hitBack) {
+        screen = STATE_PLAYING;
+        audio.triggerSfx(3);
       }
     } else {
       // STATE_PLAYING
@@ -642,7 +714,12 @@ int main() {
           if (!photoMode) {
             // Top bar buttons
             if (fy <= 48.0f) {
-              if (fx >= 530 && fx <= 618) { // HD / 60FPS toggle
+              if (fx >= 442 && fx <= 522) { // SALA Multiplayer modal
+                net.initSystemNet();
+                screen = STATE_MULTIPLAYER;
+                audio.triggerSfx(3);
+                handledUi = true;
+              } else if (fx >= 530 && fx <= 618) { // HD / 60FPS toggle
                 resDiv = (resDiv == 1) ? 2 : 1;
                 audio.triggerSfx(3);
                 showToast(resDiv == 2 ? "MODO TURBO 60FPS ACTIVO" : "MODO HD 960X544 ACTIVO");
@@ -744,6 +821,13 @@ int main() {
     }
 
     world.updateVillagers(dt);
+
+    bool netWorldReset = false;
+    char netNotice[64] = "";
+    if (net.update(dt, world, camX, camZ, playerColor, kingMode, netWorldReset, netNotice, sizeof(netNotice))) {
+      rebuildMinimapCache(world, minimapCache);
+    }
+    if (netNotice[0] != '\0') showToast(netNotice);
 
     // ================== 3D RENDERING (IN CACHED RAM) ==================
     float targetH = world.sampleSmoothHeight(camX, camZ) + (kingMode ? 0.55f : 0.0f);
@@ -851,6 +935,14 @@ int main() {
       }
     }
 
+    // Remote Multiplayer Ally / AI Companion Beacon
+    if (net.remotePeer.active) {
+      float py = world.sampleSmoothHeight(net.remotePeer.x, net.remotePeer.z);
+      if (renderer.isPointVisible({net.remotePeer.x, py + 0.8f, net.remotePeer.z}, 2.0f)) {
+        drawTeammateMarker3D(renderer, net.remotePeer, py, totalTime);
+      }
+    }
+
     // Blit 480x272 turbo buffer to 960x544 sysFB if in Turbo mode (no-op in HD mode!)
     renderer.composeToSysFB(sysFB);
 
@@ -901,7 +993,7 @@ int main() {
       menuBtn(134, "VOLVER AL REINO", 'O', colGold);
       menuBtn(180, "GUARDAR PARTIDA (UX0)", 'X', colGreen);
       menuBtn(226, "CARGAR PARTIDA", 'T', colGold);
-      menuBtn(272, audio.musicEnabled.load() ? "MUSICA: ACTIVADA" : "MUSICA: EN PAUSA", 'S', colGold);
+      menuBtn(272, audio.isMusicEnabled() ? "MUSICA: ACTIVADA" : "MUSICA: EN PAUSA", 'S', colGold);
 
       char colLbl[40];
       static const char* kColNames[6] = {"ROJO", "AZUL", "ORO", "VERDE", "PURPURA", "NARANJA"};
@@ -910,9 +1002,65 @@ int main() {
       ColorRGB bc = getPlayerBannerColor(playerColor);
       drawRect(sysFB, 628, 325, 24, 22, rgba(bc.r, bc.g, bc.b));
 
-      menuBtn(364, resDiv == 2 ? "GRAFICOS: TURBO 60FPS" : "GRAFICOS: HD 960X544", 0, colGold);
+      menuBtn(364, "SALA MULTIJUGADOR WI-FI", 0, colGreen);
       menuBtn(410, "GENERAR NUEVO MUNDO", 0, colGold);
       menuBtn(456, "SALIR AL LIVEAREA", 0, colCrimson);
+    } else if (screen == STATE_MULTIPLAYER) {
+      drawMedievalPanel(sysFB, 170, 58, 620, 412, colPanel, colGold, colGoldDim, 244);
+      drawTextCentered(sysFB, SCREEN_W / 2, 74, "MULTIJUGADOR WI-FI LAN - PS VITA", colGoldHi, 3);
+      drawRect(sysFB, 210, 106, 540, 2, colGold);
+
+      char hostBuf[84];
+      std::snprintf(hostBuf, sizeof(hostBuf), "TU IP: %s   CODIGO SALA: %s", net.localIp, net.roomCode);
+      drawTextCentered(sysFB, SCREEN_W / 2, 118, hostBuf, colCream, 2);
+
+      char statBuf[72];
+      std::snprintf(statBuf, sizeof(statBuf), "ESTADO: %s", net.statusMsg);
+      drawTextCentered(sysFB, SCREEN_W / 2, 144, statBuf,
+                       net.connected ? colGreen : colGoldHi, 2);
+
+      drawTextCentered(sysFB, SCREEN_W / 2, 172, "IP DEL ANFITRION (DPAD IZQ/DER Y ARR/ABJ):", rgba(212, 196, 160), 2);
+      for (int k = 0; k < 4; ++k) {
+        int ox = 250 + k * 120;
+        bool sel = (netSelOctet == k);
+        drawBoxBorder(sysFB, ox, 194, 96, 36, sel ? rgba(110, 68, 24) : colPanelHi,
+                      sel ? colGoldHi : colGoldDim, 248);
+        char ob[8];
+        std::snprintf(ob, sizeof(ob), "%03u", (unsigned)net.targetIp[k]);
+        drawTextCentered(sysFB, ox + 48, 204, ob, sel ? colGoldHi : colCream, 2);
+      }
+
+      drawBoxBorder(sysFB, 250, 242, 100, 32, colPanelHi, colGold, 242);
+      drawTextCentered(sysFB, 300, 250, "-10 (L)", colCream, 2);
+      drawBoxBorder(sysFB, 360, 242, 100, 32, colPanelHi, colGold, 242);
+      drawTextCentered(sysFB, 410, 250, "-1", colCream, 2);
+      drawBoxBorder(sysFB, 496, 242, 100, 32, colPanelHi, colGold, 242);
+      drawTextCentered(sysFB, 546, 250, "+1", colCream, 2);
+      drawBoxBorder(sysFB, 606, 242, 100, 32, colPanelHi, colGold, 242);
+      drawTextCentered(sysFB, 656, 250, "+10 (R)", colCream, 2);
+
+      drawBoxBorder(sysFB, 230, 294, 240, 40, rgba(42, 92, 46), colGoldHi, 248);
+      drawVitaButtonIcon(sysFB, 242, 305, 'X', colGoldHi);
+      drawText(sysFB, 268, 306, "CREAR SALA", colCream, 2);
+
+      drawBoxBorder(sysFB, 490, 294, 240, 40, rgba(36, 72, 118), colGoldHi, 248);
+      drawVitaButtonIcon(sysFB, 502, 305, 'T', colGoldHi);
+      drawText(sysFB, 528, 306, "UNIRSE A IP", colCream, 2);
+
+      drawBoxBorder(sysFB, 230, 346, 500, 38,
+                    net.aiBotEnabled ? rgba(92, 62, 22) : colPanelHi,
+                    net.aiBotEnabled ? colGoldHi : colGold, 246);
+      drawVitaButtonIcon(sysFB, 242, 356, 'S', colGoldHi);
+      drawText(sysFB, 268, 357,
+               net.aiBotEnabled ? "BOT COMPANERO IA: ACTIVO (PRUEBA SOLO)" : "ACTIVAR BOT COMPANERO IA (PRUEBA)",
+               colCream, 2);
+
+      drawBoxBorder(sysFB, 230, 396, 240, 38, colPanelHi, colCrimson, 246);
+      drawTextCentered(sysFB, 350, 407, "DESCONECTAR", rgba(255, 166, 156), 2);
+
+      drawBoxBorder(sysFB, 490, 396, 240, 38, colPanelHi, colGold, 246);
+      drawVitaButtonIcon(sysFB, 502, 406, 'O', colGold);
+      drawText(sysFB, 532, 407, "VOLVER", colCream, 2);
     } else if (!photoMode) {
       // Top Left Status Bar
       drawMedievalPanel(sysFB, 8, 6, 860, 42, colPanel, colGold, colGoldDim, 232);
@@ -926,11 +1074,16 @@ int main() {
       drawText(sysFB, 64, 20, statusBuf, colCream, 2);
 
       if (rearHudFlash) {
-        drawBoxBorder(sysFB, 412, 12, 112, 30, rgba(36, 74, 118), rgba(146, 212, 255), 245);
-        drawText(sysFB, 420, 20, "TRASERO", rgba(224, 244, 255), 2);
+        drawBoxBorder(sysFB, 356, 12, 80, 30, rgba(36, 74, 118), rgba(146, 212, 255), 245);
+        drawText(sysFB, 364, 20, "TACTIL", rgba(224, 244, 255), 2);
       }
 
       // Top Action Pills (Touch + Indicator)
+      bool netActive = net.connected || net.aiBotEnabled || (net.role != VitaNetManager::ROLE_OFFLINE);
+      drawBoxBorder(sysFB, 442, 12, 82, 30, netActive ? rgba(44, 102, 48) : colPanelHi,
+                    netActive ? colGoldHi : colGold, 245);
+      drawTextCentered(sysFB, 483, 20, net.connected ? "ONLINE" : (net.aiBotEnabled ? "BOT IA" : "SALA"), colCream, 2);
+
       drawBoxBorder(sysFB, 530, 12, 88, 30, resDiv == 2 ? rgba(52, 92, 42) : colPanelHi, colGold, 245);
       drawTextCentered(sysFB, 574, 20, resDiv == 2 ? "60FPS" : "HD 3D", colGoldHi, 2);
 
@@ -957,11 +1110,17 @@ int main() {
       for (int y = 0; y < MINIMAP_SZ; ++y) {
         std::memcpy(sysFB + (mmY + y) * SCREEN_W + mmX, minimapCache + y * MINIMAP_SZ, MINIMAP_SZ * sizeof(uint32_t));
       }
-      // Cities & Cursor/King dot on Minimap
+      // Cities, Ally & Cursor/King dot on Minimap
       for (const auto& c : world.cities) {
         int cx = mmX + (c.gx * MINIMAP_SZ) / WORLD_SIZE;
         int cz = mmY + (c.gz * MINIMAP_SZ) / WORLD_SIZE;
         drawRect(sysFB, cx - 2, cz - 2, 5, 5, colGoldHi);
+      }
+      if (net.remotePeer.active) {
+        int px = mmX + ((int)net.remotePeer.x * MINIMAP_SZ) / WORLD_SIZE;
+        int pz = mmY + ((int)net.remotePeer.z * MINIMAP_SZ) / WORLD_SIZE;
+        ColorRGB pc = getPlayerBannerColor(net.remotePeer.colorIdx);
+        drawRect(sysFB, px - 2, pz - 2, 4, 4, rgba(pc.r, pc.g, pc.b));
       }
       int curMx = mmX + (cursorGx * MINIMAP_SZ) / WORLD_SIZE;
       int curMz = mmY + (cursorGz * MINIMAP_SZ) / WORLD_SIZE;
@@ -1044,6 +1203,7 @@ int main() {
     fbIdx ^= 1;
   }
 
+  net.shutdown();
   audio.stop();
   sceKernelFreeMemBlock(fbMemId);
   sceKernelExitProcess(0);

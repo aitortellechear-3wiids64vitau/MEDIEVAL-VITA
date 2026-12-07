@@ -1,0 +1,108 @@
+name: Compilar Nintendo 3DS (.3dsx) y Wii U (.wuhb / .rpx)
+
+on:
+  push:
+    branches: ['main', 'master']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-3ds:
+    name: Compilar ReinoDeBolsillo.3dsx (Nintendo 3DS)
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v6
+
+      - name: Compilar proyecto 3DS con libctru
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
+          export DEVKITPRO=/opt/devkitpro
+          export DEVKITARM=/opt/devkitpro/devkitARM
+          export PATH="$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH"
+          if ! command -v make >/dev/null 2>&1; then apt-get update && apt-get install -y make; fi
+          dkp-pacman -Sy --needed --noconfirm 3ds-dev || true
+          make -C 3ds -j"$(nproc)"
+          ls -lh 3ds/ReinoDeBolsillo.3dsx
+
+      - name: Subir 3DSX a Actions Artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: ReinoDeBolsillo-3DS
+          path: 3ds/ReinoDeBolsillo.3dsx
+          if-no-files-found: error
+
+  build-wiiu:
+    name: Compilar ReinoDeBolsillo.wuhb y .rpx (Nintendo Wii U)
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitppc:latest
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v6
+
+      - name: Compilar proyecto Wii U con wut
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
+          export DEVKITPRO=/opt/devkitpro
+          export DEVKITPPC=/opt/devkitpro/devkitPPC
+          export WUT_ROOT=/opt/devkitpro/wut
+          export PATH="$DEVKITPRO/tools/bin:$DEVKITPPC/bin:$PATH"
+          if ! command -v cmake >/dev/null 2>&1; then apt-get update && apt-get install -y cmake make; fi
+          dkp-pacman -Sy --needed --noconfirm wiiu-dev wut-tools || true
+          cmake -S wiiu -B build-wiiu -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-wiiu -j"$(nproc)"
+          ls -lh build-wiiu/ReinoDeBolsillo.rpx build-wiiu/ReinoDeBolsillo.wuhb
+
+      - name: Subir WUHB y RPX a Actions Artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: ReinoDeBolsillo-WiiU
+          path: |
+            build-wiiu/ReinoDeBolsillo.wuhb
+            build-wiiu/ReinoDeBolsillo.rpx
+          if-no-files-found: error
+
+  release-consoles:
+    name: Publicar builds 3DS y Wii U en GitHub Releases
+    runs-on: ubuntu-latest
+    needs: [build-3ds, build-wiiu]
+    permissions:
+      contents: write
+    steps:
+      - name: Descargar artefacto 3DS
+        uses: actions/download-artifact@v7
+        with:
+          name: ReinoDeBolsillo-3DS
+          path: ./consoles-out
+
+      - name: Descargar artefacto Wii U
+        uses: actions/download-artifact@v7
+        with:
+          name: ReinoDeBolsillo-WiiU
+          path: ./consoles-out
+
+      - name: Crear o actualizar Release consoles-latest
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view consoles-latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload consoles-latest \
+              ./consoles-out/ReinoDeBolsillo.3dsx \
+              ./consoles-out/ReinoDeBolsillo.wuhb \
+              ./consoles-out/ReinoDeBolsillo.rpx \
+              --clobber --repo "${{ github.repository }}"
+          else
+            gh release create consoles-latest \
+              ./consoles-out/ReinoDeBolsillo.3dsx \
+              ./consoles-out/ReinoDeBolsillo.wuhb \
+              ./consoles-out/ReinoDeBolsillo.rpx \
+              --title "Reino de Bolsillo Nintendo 3DS & Wii U" \
+              --notes "Versiones homebrew nativas 3D: 3DS (sdmc:/3ds/ReinoDeBolsillo.3dsx) y Wii U Aroma/Tiramisu (sdmc:/wiiu/apps/ReinoDeBolsillo.wuhb)." \
+              --repo "${{ github.repository }}"
+          fi
