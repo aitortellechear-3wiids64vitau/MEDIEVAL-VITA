@@ -377,3 +377,14 @@ inline void drawKingAndHorse3D(const Renderer3D& r, float wx, float groundY, flo
   r.drawOrientedBox(hp(0.20f, riderBaseY + 0.28f, 0.16f), 0.04f, 0.34f, 0.05f, 0.68f, yaw, steel);
   r.drawBox(hp(0.20f, riderBaseY + 0.18f, 0.08f), 0.08f, 0.04f, 0.10f, yaw, gold);
 }
+
+ 
+// 3D floating teammate beacon for multiplayer.
+inline void drawTeammateMarker3D(const Renderer3D& r, const PeerMarker& peer, float groundY, float timeSec) {
+  if (!peer.active) return;
+  ColorRGB col = getPlayerBannerColor(peer.colorIdx);
+  float bob = std::sin(timeSec * 4.0f) * 0.12f;
+  r.drawBox({peer.x, groundY + 0.08f, peer.z}, 0.76f, 0.06f, 0.76f, 0.0f, col);
+  r.drawBox({peer.x, groundY + 0.78f + bob, peer.z}, 0.06f, 0.85f, 0.06f, 0.0f, {244, 204, 68});
+  r.drawBox({peer.x + 0.20f, groundY + 1.06f + bob, peer.z}, 0.36f, 0.22f, 0.04f, timeSec * 1.4f, col);
+}
