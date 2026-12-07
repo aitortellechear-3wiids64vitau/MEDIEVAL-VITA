@@ -365,8 +365,8 @@ int main(int argc, char** argv) {
     audio.pump();
     VPADRead(VPAD_CHAN_0, &vpad, 1, &vpadErr);
 
-    u32 bDown = (vpadErr == VPAD_READ_SUCCESS) ? vpad.trigger : 0;
-    u32 bHeld = (vpadErr == VPAD_READ_SUCCESS) ? vpad.hold : 0;
+    uint32_t bDown = (vpadErr == VPAD_READ_SUCCESS) ? vpad.trigger : 0;
+    uint32_t bHeld = (vpadErr == VPAD_READ_SUCCESS) ? vpad.hold : 0;
 
     float lx = (std::fabs(vpad.leftStick.x) > 0.14f) ? vpad.leftStick.x : 0.0f;
     float ly = (std::fabs(vpad.leftStick.y) > 0.14f) ? vpad.leftStick.y : 0.0f;
