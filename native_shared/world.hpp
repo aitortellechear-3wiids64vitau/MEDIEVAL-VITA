@@ -181,7 +181,7 @@ struct KingdomWorld {
   inline void setHeight(int gx, int gz, float h) {
     if (!inBounds(gx, gz)) return;
     int32_t q = (int32_t)std::round(h * 100.0f);
-    heightQ[idx(gx, gz)] = (int16_t)std::clamp(q, -150, 1400);
+    heightQ[idx(gx, gz)] = (int16_t)std::clamp<int32_t>(q, static_cast<int32_t>(-150), static_cast<int32_t>(1400));
   }
 
   float sampleSmoothHeight(float wx, float wz) const {
