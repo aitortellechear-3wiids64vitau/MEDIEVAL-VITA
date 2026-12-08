@@ -28,6 +28,7 @@
 #include <nn/ac.h>
 #include <nsysnet/_socket.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 // Cross-platform Multiplayer Networking Engine for PS Vita, Nintendo 3DS, Nintendo Wii U, and Web Server
@@ -294,7 +295,7 @@ struct CrossplayNetManager {
 #if defined(__vita__)
     sceNetSocketClose(s);
 #elif defined(__WIIU__)
-    socketclose(s);
+    ::close(s);
 #else
     ::close(s);
 #endif
