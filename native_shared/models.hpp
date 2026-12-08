@@ -352,12 +352,25 @@ inline void drawKingAndHorse3D(const Renderer3D& r, float wx, float groundY, flo
   r.drawBox(hp(0.20f, riderBaseY + 0.18f, 0.08f), 0.08f, 0.04f, 0.10f, yaw, gold);
 }
 
-// 3D floating teammate beacon for multiplayer
+// 3D floating teammate beacon for cross-platform multiplayer (WEB / VITA / 3DS / WIIU)
 inline void drawTeammateMarker3D(const Renderer3D& r, const PeerMarker& peer, float groundY, float timeSec) {
   if (!peer.active) return;
+  static const ColorRGB kPlatCols[4] = {
+    {64, 198, 240},  // WEB (cyan)
+    {74, 148, 255},  // VITA (royal blue)
+    {236, 72, 92},   // 3DS (crimson-rose)
+    {88, 212, 118}   // WIIU (emerald)
+  };
   ColorRGB col = getPlayerBannerColor(peer.colorIdx);
+  ColorRGB platCol = kPlatCols[peer.platform & 3];
   float bob = std::sin(timeSec * 4.0f) * 0.12f;
-  r.drawBox({peer.x, groundY + 0.08f, peer.z}, 0.76f, 0.06f, 0.76f, 0.0f, col);
-  r.drawBox({peer.x, groundY + 0.78f + bob, peer.z}, 0.06f, 0.85f, 0.06f, 0.0f, {244, 204, 68});
-  r.drawBox({peer.x + 0.20f, groundY + 1.06f + bob, peer.z}, 0.36f, 0.22f, 0.04f, timeSec * 1.4f, col);
+  r.drawBox({peer.x, groundY + 0.08f, peer.z}, 0.78f, 0.06f, 0.78f, 0.0f, col);
+  r.drawBox({peer.x, groundY + 0.78f + bob, peer.z}, 0.07f, 0.90f, 0.07f, 0.0f, {244, 204, 68});
+  r.drawBox({peer.x + 0.21f, groundY + 1.08f + bob, peer.z}, 0.38f, 0.22f, 0.05f, timeSec * 1.4f, col);
+  // Platform crystal jewel atop the beacon
+  r.drawBox({peer.x, groundY + 1.34f + bob, peer.z}, 0.22f, 0.22f, 0.22f, timeSec * 2.0f, platCol);
+  if (peer.isKing) {
+    // Mini golden crown ring when remote ally is in King Mode
+    r.drawBox({peer.x, groundY + 1.54f + bob, peer.z}, 0.28f, 0.08f, 0.28f, 0.0f, {250, 212, 72});
+  }
 }

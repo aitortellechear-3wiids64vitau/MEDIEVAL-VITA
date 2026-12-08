@@ -149,12 +149,22 @@ struct Villager {
   float waitTimer = 0.0f;
 };
 
+enum PlatformId : uint8_t {
+  PLAT_WEB = 0,
+  PLAT_VITA = 1,
+  PLAT_3DS = 2,
+  PLAT_WIIU = 3
+};
+
 struct PeerMarker {
   bool active = false;
   float x = 192.0f;
   float z = 192.0f;
   uint8_t colorIdx = 1;
   bool isKing = false;
+  uint8_t platform = PLAT_VITA;
+  uint8_t slot = 0;
+  float idleTimer = 0.0f;
   char name[16]{};
 };
 

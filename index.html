@@ -985,11 +985,11 @@
           </div>
         </section>
 
-        <!-- Modal Multijugador y Salas Privadas -->
+        <!-- Modal Multijugador y Salas Privadas Crossplay -->
         <div id="multi-modal" class="aoe-modal" role="dialog" aria-modal="true" aria-labelledby="multi-modal-title">
           <div class="modal-card">
             <div class="modal-head">
-              <h2 id="multi-modal-title" class="modal-title">Multijugador y Salas Privadas</h2>
+              <h2 id="multi-modal-title" class="modal-title">Multijugador Multiplataforma</h2>
               <button id="btn-close-multi" class="aoe-btn" type="button">Cerrar</button>
             </div>
 
@@ -998,12 +998,12 @@
                 <span class="panel-label">Perfil y Color de Estandarte</span>
                 <input id="multi-name" class="aoe-input" type="text" maxlength="16" placeholder="Nombre de jugador" style="margin-bottom: 7px;" />
                 <div id="multi-colors" class="color-picker-row" style="margin-bottom: 8px;"></div>
-                <span class="panel-label">Servidor WebSocket (opcional)</span>
-                <input id="multi-ws-url" class="aoe-input" type="text" value="ws://localhost:8080" placeholder="ws://localhost:8080" />
+                <span class="panel-label">Servidor WebSocket Crossplay</span>
+                <input id="multi-ws-url" class="aoe-input" type="text" value="" placeholder="ws(s)://servidor/ws" />
               </div>
 
               <div class="panel-box">
-                <span class="panel-label">Sala Privada Actual</span>
+                <span class="panel-label">Sala Privada Actual (Web + Vita + 3DS + Wii U)</span>
                 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
                   <span id="multi-room-code" class="room-code-display">SIN SALA</span>
                   <button id="btn-copy-room" class="aoe-btn" type="button">Copiar</button>
@@ -1022,9 +1022,9 @@
               </div>
             </div>
 
-            <div class="panel-box" style="margin-bottom: 10px;">
+            <div class="panel-box" style="margin-bottom: 8px;">
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
-                <span class="panel-label" style="margin: 0;">Jugadores en la Sala</span>
+                <span class="panel-label" style="margin: 0;">Jugadores en la Sala (Todas las Plataformas)</span>
                 <label style="font-size: 11px; color: var(--gold-bright); display: flex; align-items: center; gap: 5px; cursor: pointer;">
                   <input id="chk-sim-bot" type="checkbox" />
                   Prueba de Sala / Simular Compañero (Bot)
@@ -1033,10 +1033,9 @@
               <div id="multi-player-list" class="player-list"></div>
             </div>
 
-            <p class="modal-text" style="margin: 0;">
-              Si no hay servidor WebSocket en la dirección indicada, la sala se sincroniza al instante entre pestañas mediante
-              <code>BroadcastChannel</code> y con el compañero simulado para probar construcciones en tiempo real.
-            </p>
+            <div id="multi-crossplay-info" class="code-box" style="margin: 0; font-size: 10.5px;">
+              Conectando consolas PS Vita / 3DS / Wii U: abre SALA WEB/RED en la consola, introduce la IP de este servidor y el mismo código de sala.
+            </div>
           </div>
         </div>
 
@@ -2772,7 +2771,7 @@ git push -u origin main</pre>
 
         if (!skipNetwork && !isRemoteUpdate) {
           audioEngine.playSfx('demolish');
-          networkManager.broadcast({ type: 'remove_object', objectUid: uid });
+          networkManager.broadcast({ type: 'remove_object', objectUid: uid, gx: rec.gx, gz: rec.gz });
         }
         return true;
       }
@@ -3173,12 +3172,48 @@ git push -u origin main</pre>
           this.ws = null;
           this.bc = null;
           this.roomCode = null;
-          this.status = 'Desconectado'; // Conectado | Simulación Local | Desconectado
+          this.status = 'Desconectado'; // Conectado Crossplay | Simulación Local | Desconectado
           this.players = new Map();
-          this.remoteCursors = new Map(); // playerId -> { mesh, labelEl, name, color, gx, gz, lastSeen }
+          this.remoteCursors = new Map(); // playerId -> { mesh, labelEl, name, platform, color, gx, gz, lastSeen }
           this.botEnabled = false;
           this.botTimer = null;
-          this.botState = { id: 'bot_comp', name: 'Sir Aldric (Bot)', color: '#285da8', gx: 98, gz: 96, step: 0 };
+          this.botState = { id: 'bot_comp', name: 'Sir Aldric (Bot)', platform: 'WEB', color: '#285da8', gx: 98, gz: 96, step: 0 };
+          this.serverInfo = null;
+          this.initDefaultWsUrl();
+        }
+
+        initDefaultWsUrl() {
+          const inp = document.getElementById('multi-ws-url');
+          if (!inp) return;
+          const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+          if (window.location.host) {
+            inp.value = `${proto}${window.location.host}/ws`;
+          } else {
+            inp.value = 'ws://localhost:3000/ws';
+          }
+          this.refreshServerInfo();
+        }
+
+        async refreshServerInfo() {
+          try {
+            const resp = await fetch('/api/crossplay/info', { cache: 'no-store' });
+            if (resp.ok) {
+              this.serverInfo = await resp.json();
+              this.updateCrossplayHint();
+            }
+          } catch (_e) {}
+        }
+
+        updateCrossplayHint() {
+          const box = document.getElementById('multi-crossplay-info');
+          if (!box) return;
+          const code = this.roomCode || 'VITA-XXXX';
+          const ips = Array.isArray(this.serverInfo?.lanIps) && this.serverInfo.lanIps.length > 0
+            ? this.serverInfo.lanIps.join(', ')
+            : window.location.hostname;
+          const httpPort = this.serverInfo?.httpPort || window.location.port || 3000;
+          const tcpPort = this.serverInfo?.tcpPort || 19450;
+          box.textContent = `Crossplay PS Vita / 3DS / Wii U -> Sala: ${code} | IP LAN: ${ips} (TCP ${tcpPort} o HTTP ${httpPort}) | Web: ${window.location.origin || 'localhost'}`;
         }
 
         generateCode() {
@@ -3215,7 +3250,7 @@ git push -u origin main</pre>
 
             if (Array.isArray(snap.removedWild)) {
               snap.removedWild.forEach((key) => {
-                const [gx, gz] = key.split(',').map((n) => parseInt(n, 10));
+                const [gx, gz] = String(key).split(',').map((n) => parseInt(n, 10));
                 if (inBounds(gx, gz)) removeWildPropAt(gx, gz, true);
               });
             }
@@ -3261,7 +3296,7 @@ git push -u origin main</pre>
           this.roomCode = code.trim().toUpperCase();
           this.players.clear();
           this.players.set(localProfile.id, {
-            id: localProfile.id, name: localProfile.name, color: localProfile.color, role: 'Tú'
+            id: localProfile.id, name: localProfile.name, platform: 'WEB', color: localProfile.color, role: 'Tú'
           });
 
           if ('BroadcastChannel' in window) {
@@ -3271,10 +3306,11 @@ git push -u origin main</pre>
 
           this.status = 'Simulación Local';
           this.tryConnectWebSocket();
+          this.refreshServerInfo();
           this.broadcast({
             type: 'join_room',
             roomCode: this.roomCode,
-            player: { id: localProfile.id, name: localProfile.name, color: localProfile.color }
+            player: { id: localProfile.id, name: localProfile.name, platform: 'WEB', color: localProfile.color }
           });
           this.updateUI();
         }
@@ -3286,15 +3322,30 @@ git push -u origin main</pre>
             const ws = new WebSocket(url);
             this.ws = ws;
             ws.onopen = () => {
-              if (this.ws !== ws) return;
-              this.status = 'Conectado';
+              if (this.ws !== ws || !this.roomCode) return;
+              this.status = 'Conectado Crossplay';
               ws.send(JSON.stringify({
                 type: 'join_room',
                 roomCode: this.roomCode,
-                player: { id: localProfile.id, name: localProfile.name, color: localProfile.color }
+                player: {
+                  id: localProfile.id,
+                  name: localProfile.name,
+                  platform: 'WEB',
+                  color: localProfile.color,
+                  gx: hoverCell.gx,
+                  gz: hoverCell.gz
+                }
               }));
+              if (buildings.size > 0 || modifiedTiles.size > 0) {
+                ws.send(JSON.stringify({
+                  type: 'sync_state',
+                  roomCode: this.roomCode,
+                  senderId: localProfile.id,
+                  snapshot: this.serializeWorldSnapshot()
+                }));
+              }
               this.updateUI();
-              showToast(`Conectado a sala ${this.roomCode}`);
+              showToast(`Sala Crossplay activa: ${this.roomCode}`);
             };
             ws.onmessage = (ev) => {
               try { this.handleMessage(JSON.parse(ev.data), 'ws'); } catch (_e) {}
@@ -3320,7 +3371,7 @@ git push -u origin main</pre>
         createRoom() {
           const code = this.generateCode();
           this.openChannel(code);
-          showToast(`Sala privada creada: ${code}`);
+          showToast(`Sala Crossplay creada: ${code}`);
           return code;
         }
 
@@ -3329,7 +3380,7 @@ git push -u origin main</pre>
           if (!clean) { showToast('Introduce un código de sala'); return false; }
           this.openChannel(clean);
           this.broadcast({ type: 'request_sync', fromId: localProfile.id });
-          showToast(`Entrando a sala ${clean}`);
+          showToast(`Entrando a sala Crossplay ${clean}`);
           return true;
         }
 
@@ -3357,30 +3408,48 @@ git push -u origin main</pre>
           }
         }
 
-        handleMessage(msg) {
+        handleMessage(msg, source = 'bc') {
           if (!msg || !msg.type) return;
           if (msg.senderId === localProfile.id) return;
 
-          if (msg.type === 'join_room' && msg.player) {
-            this.players.set(msg.player.id, { ...msg.player, role: 'Conectado' });
-            this.broadcast({
-              type: 'presence_ack',
-              player: { id: localProfile.id, name: localProfile.name, color: localProfile.color }
+          if (msg.type === 'room_roster' && Array.isArray(msg.players)) {
+            msg.players.forEach((p) => {
+              if (!p || !p.id) return;
+              this.players.set(p.id, {
+                id: p.id,
+                name: p.name || 'Jugador',
+                platform: p.platform || 'WEB',
+                color: p.color || '#285da8',
+                role: p.id === localProfile.id ? 'Tú' : 'Conectado'
+              });
+              if (p.id !== localProfile.id && p.x !== undefined && p.z !== undefined) {
+                this.updateRemoteCursor(p.id, p.name, p.color, p.x, p.z, p.platform || 'WEB');
+              }
             });
-            // Si ya tenemos construcciones, compartimos snapshot con el recién llegado
-            if (buildings.size > 0) {
-              this.broadcast({ type: 'sync_state', targetId: msg.player.id, snapshot: this.serializeWorldSnapshot() });
+            this.updateUI();
+          } else if (msg.type === 'join_room' && msg.player) {
+            const plat = msg.player.platform || 'WEB';
+            this.players.set(msg.player.id, { ...msg.player, platform: plat, role: 'Conectado' });
+            showToast(`${msg.player.name || 'Aliado'} [${plat}] se unió a la sala`);
+            if (source === 'bc') {
+              this.broadcast({
+                type: 'presence_ack',
+                player: { id: localProfile.id, name: localProfile.name, platform: 'WEB', color: localProfile.color }
+              });
+              if (buildings.size > 0) {
+                this.broadcast({ type: 'sync_state', targetId: msg.player.id, snapshot: this.serializeWorldSnapshot() });
+              }
             }
             this.updateUI();
           } else if (msg.type === 'presence_ack' && msg.player) {
-            this.players.set(msg.player.id, { ...msg.player, role: 'Conectado' });
+            this.players.set(msg.player.id, { ...msg.player, platform: msg.player.platform || 'WEB', role: 'Conectado' });
             this.updateUI();
           } else if (msg.type === 'request_sync') {
             this.broadcast({ type: 'sync_state', targetId: msg.fromId, snapshot: this.serializeWorldSnapshot() });
           } else if (msg.type === 'sync_state') {
             if (!msg.targetId || msg.targetId === localProfile.id) {
               this.applyWorldSnapshot(msg.snapshot);
-              showToast('Mapa de la sala sincronizado');
+              showToast('Mapa Crossplay sincronizado');
             }
           } else if (msg.type === 'leave_room') {
             this.players.delete(msg.playerId);
@@ -3397,7 +3466,14 @@ git push -u origin main</pre>
             } finally { isRemoteUpdate = false; }
           } else if (msg.type === 'remove_object') {
             isRemoteUpdate = true;
-            try { removeBuildingById(msg.objectUid, true); } finally { isRemoteUpdate = false; }
+            try {
+              let removed = msg.objectUid ? removeBuildingById(msg.objectUid, true) : false;
+              if (!removed && inBounds(msg.gx, msg.gz)) {
+                const cellUid = occupancy.get(tileKey(msg.gx, msg.gz));
+                if (cellUid) removed = removeBuildingById(cellUid, true);
+                else removeWildPropAt(msg.gx, msg.gz, true);
+              }
+            } finally { isRemoteUpdate = false; }
           } else if (msg.type === 'paint_terrain' && Array.isArray(msg.changes)) {
             isRemoteUpdate = true;
             try {
@@ -3420,12 +3496,20 @@ git push -u origin main</pre>
             isRemoteUpdate = true;
             try { clearAllBuildings(true); } finally { isRemoteUpdate = false; }
           } else if (msg.type === 'cursor_move') {
-            this.updateRemoteCursor(msg.senderId, msg.name, msg.color, msg.gx, msg.gz);
+            const plat = msg.platform || this.players.get(msg.senderId)?.platform || 'WEB';
+            if (this.players.has(msg.senderId)) {
+              const pr = this.players.get(msg.senderId);
+              if (msg.name) pr.name = msg.name;
+              if (msg.color) pr.color = msg.color;
+              pr.platform = plat;
+            }
+            this.updateRemoteCursor(msg.senderId, msg.name, msg.color, msg.x ?? msg.gx, msg.z ?? msg.gz, plat);
           }
         }
 
-        updateRemoteCursor(playerId, name, color, gx, gz) {
-          if (!inBounds(gx, gz)) return;
+        updateRemoteCursor(playerId, name, color, gx, gz, platform = 'WEB') {
+          const cgx = Math.max(0, Math.min(GRID_SIZE - 1, Number(gx) || 0));
+          const cgz = Math.max(0, Math.min(GRID_SIZE - 1, Number(gz) || 0));
           let entry = this.remoteCursors.get(playerId);
           if (!entry) {
             const g = new THREE.Group();
@@ -3445,18 +3529,19 @@ git push -u origin main</pre>
             const labelEl = document.createElement('div');
             labelEl.className = 'remote-tag';
             labelEl.style.borderColor = color || '#285da8';
-            labelEl.textContent = name || 'Compañero';
             document.getElementById('remote-labels').appendChild(labelEl);
 
-            entry = { mesh: g, labelEl, name, color, gx, gz, lastSeen: performance.now() };
+            entry = { mesh: g, labelEl, name, platform, color, gx: cgx, gz: cgz, lastSeen: performance.now() };
             this.remoteCursors.set(playerId, entry);
           }
-          entry.gx = gx;
-          entry.gz = gz;
-          entry.name = name || entry.name;
+          entry.gx = cgx;
+          entry.gz = cgz;
+          entry.name = name || entry.name || 'Aliado';
+          entry.platform = platform || entry.platform || 'WEB';
+          entry.labelEl.textContent = `[${entry.platform}] ${entry.name}`;
           entry.lastSeen = performance.now();
-          const w = gridToWorld(gx, gz);
-          entry.mesh.position.set(w.x, tileSurfaceY(gx, gz) + 0.08, w.z);
+          const w = gridToWorld(Math.round(cgx), Math.round(cgz));
+          entry.mesh.position.set(w.x, tileSurfaceY(Math.round(cgx), Math.round(cgz)) + 0.08, w.z);
         }
 
         removeRemoteCursor(playerId) {
@@ -3480,7 +3565,7 @@ git push -u origin main</pre>
           if (enabled) {
             if (!this.roomCode) this.createRoom();
             this.players.set(this.botState.id, {
-              id: this.botState.id, name: this.botState.name, color: this.botState.color, role: 'Simulado'
+              id: this.botState.id, name: this.botState.name, platform: 'VITA', color: this.botState.color, role: 'Simulado'
             });
             this.botState.gx = Math.max(12, Math.min(GRID_SIZE - 12, camState.gx + 5));
             this.botState.gz = Math.max(12, Math.min(GRID_SIZE - 12, camState.gz - 3));
@@ -3503,7 +3588,7 @@ git push -u origin main</pre>
 
           this.handleMessage({
             type: 'cursor_move',
-            senderId: b.id, name: b.name, color: b.color, gx: b.gx, gz: b.gz
+            senderId: b.id, name: b.name, platform: 'VITA', color: b.color, gx: b.gx, gz: b.gz
           });
 
           if (canPlaceAt(itemType, b.gx, b.gz)) {
@@ -3522,7 +3607,7 @@ git push -u origin main</pre>
           const v = new THREE.Vector3();
           const now = performance.now();
           this.remoteCursors.forEach((entry, id) => {
-            if (now - entry.lastSeen > 16000) { this.removeRemoteCursor(id); return; }
+            if (now - entry.lastSeen > 18000) { this.removeRemoteCursor(id); return; }
             v.copy(entry.mesh.position);
             v.y += 2.6;
             v.project(camera);
@@ -3547,25 +3632,54 @@ git push -u origin main</pre>
           codeEl.textContent = this.roomCode || 'SIN SALA';
           statusEl.textContent = this.status;
           statNet.textContent = this.roomCode ? `Sala ${this.roomCode} (${this.players.size})` : 'Sin sala';
+          this.updateCrossplayHint();
 
-          listEl.innerHTML = '';
+          listEl.textContent = '';
           if (this.players.size === 0) {
             const empty = document.createElement('div');
             empty.className = 'player-row';
-            empty.textContent = 'Sin sala activa — juega en solitario o crea una sala privada';
+            empty.textContent = 'Sin sala activa — juega en solitario o crea una sala multiplataforma';
             listEl.appendChild(empty);
             return;
           }
           this.players.forEach((p) => {
             const row = document.createElement('div');
             row.className = 'player-row';
-            row.innerHTML = `
-              <span style="display:flex;align-items:center;gap:6px;">
-                <span style="width:10px;height:10px;border-radius:2px;background:${p.color};border:1px solid #fff3d6;display:inline-block;"></span>
-                <strong>${p.name}</strong>
-              </span>
-              <span style="color:var(--text-muted)">${p.role || 'Conectado'}</span>
-            `;
+
+            const left = document.createElement('span');
+            left.style.display = 'flex';
+            left.style.alignItems = 'center';
+            left.style.gap = '6px';
+
+            const dot = document.createElement('span');
+            dot.style.width = '10px';
+            dot.style.height = '10px';
+            dot.style.borderRadius = '2px';
+            dot.style.background = /^#[0-9a-fA-F]{6}$/.test(String(p.color || '')) ? p.color : '#285da8';
+            dot.style.border = '1px solid #fff3d6';
+            dot.style.display = 'inline-block';
+
+            const nm = document.createElement('strong');
+            nm.textContent = p.name || 'Monarca';
+
+            const badge = document.createElement('span');
+            badge.style.fontSize = '9px';
+            badge.style.padding = '1px 4px';
+            badge.style.border = '1px solid var(--gold-dim)';
+            badge.style.borderRadius = '2px';
+            badge.style.color = 'var(--gold-bright)';
+            badge.textContent = p.platform || 'WEB';
+
+            left.appendChild(dot);
+            left.appendChild(nm);
+            left.appendChild(badge);
+
+            const role = document.createElement('span');
+            role.style.color = 'var(--text-muted)';
+            role.textContent = p.role || 'Conectado';
+
+            row.appendChild(left);
+            row.appendChild(role);
             listEl.appendChild(row);
           });
         }
@@ -3693,6 +3807,7 @@ git push -u origin main</pre>
               networkManager.broadcast({
                 type: 'cursor_move',
                 name: localProfile.name,
+                platform: 'WEB',
                 color: localProfile.color,
                 gx: g.gx, gz: g.gz
               });
@@ -3988,6 +4103,7 @@ git push -u origin main</pre>
       }
 
       document.getElementById('btn-multi-top').addEventListener('click', () => {
+        networkManager.refreshServerInfo();
         networkManager.updateUI();
         document.getElementById('multi-modal').classList.add('open');
       });
@@ -4462,6 +4578,22 @@ git push -u origin main</pre>
         }
 
         camState.target.lerp(new THREE.Vector3(kingState.x, groundY + 1.4, kingState.z), Math.min(1, dt * 8));
+        if (networkManager.roomCode) {
+          const now = performance.now();
+          if (now - lastCursorSentAt > 120) {
+            lastCursorSentAt = now;
+            const kg = worldToGrid(kingState.x, kingState.z);
+            networkManager.broadcast({
+              type: 'cursor_move',
+              name: localProfile.name,
+              platform: 'WEB',
+              color: localProfile.color,
+              king: true,
+              gx: kg.gx,
+              gz: kg.gz
+            });
+          }
+        }
 
         // Brújula hacia la ciudad fundada más cercana
         const comp = document.getElementById('compass-target');

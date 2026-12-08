@@ -448,9 +448,24 @@ int main() {
       if (justPressed(SCE_CTRL_RTRIGGER)) net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 10) & 255);
       if (justPressed(SCE_CTRL_LTRIGGER)) net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 246) & 255);
 
+      bool hitHttp = false;
       if (touchTap) {
-        // Select IP octet boxes (y: 194..232)
-        if (ty >= 194 && ty <= 232) {
+        // Room preset / char adjust row (y: 122..154)
+        if (ty >= 122 && ty <= 154) {
+          if (tx >= 190 && tx <= 284) { net.cycleRoomPreset(-1); audio.triggerSfx(3); }
+          else if (tx >= 676 && tx <= 770) { net.cycleRoomPreset(1); audio.triggerSfx(3); }
+          else {
+            for (int c = 0; c < 4; ++c) {
+              int cx = 468 + c * 46;
+              if (tx >= cx && tx <= cx + 42) {
+                net.adjustRoomSuffixChar(c, 1);
+                audio.triggerSfx(3);
+              }
+            }
+          }
+        }
+        // Select IP octet boxes (y: 204..238)
+        if (ty >= 204 && ty <= 238) {
           for (int k = 0; k < 4; ++k) {
             int ox = 250 + k * 120;
             if (tx >= ox && tx <= ox + 96) {
@@ -459,37 +474,42 @@ int main() {
             }
           }
         }
-        // Tactile -10 / -1 / +1 / +10 buttons (y: 242..276)
-        if (ty >= 242 && ty <= 276) {
+        // Tactile -10 / -1 / +1 / +10 buttons (y: 244..276)
+        if (ty >= 244 && ty <= 276) {
           if (tx >= 250 && tx <= 350) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 246) & 255); audio.triggerSfx(3); }
           else if (tx >= 360 && tx <= 460) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 255) & 255); audio.triggerSfx(3); }
           else if (tx >= 496 && tx <= 596) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 1) & 255); audio.triggerSfx(3); }
           else if (tx >= 606 && tx <= 706) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 10) & 255); audio.triggerSfx(3); }
         }
+        if (tx >= 566 && tx <= 770 && ty >= 288 && ty <= 328) hitHttp = true;
       }
 
-      bool hitHost = justPressed(SCE_CTRL_CROSS) || (touchTap && tx >= 230 && tx <= 470 && ty >= 294 && ty <= 334);
-      bool hitJoin = justPressed(SCE_CTRL_TRIANGLE) || (touchTap && tx >= 490 && tx <= 730 && ty >= 294 && ty <= 334);
-      bool hitBot  = justPressed(SCE_CTRL_SQUARE) || (touchTap && tx >= 230 && tx <= 730 && ty >= 346 && ty <= 384);
-      bool hitDisc = (touchTap && tx >= 230 && tx <= 470 && ty >= 396 && ty <= 434);
-      bool hitBack = justPressed(SCE_CTRL_CIRCLE) || justPressed(SCE_CTRL_START) || (touchTap && tx >= 490 && tx <= 730 && ty >= 396 && ty <= 434);
+      bool hitHost = justPressed(SCE_CTRL_CROSS) || (touchTap && tx >= 190 && tx <= 372 && ty >= 288 && ty <= 328);
+      bool hitJoin = justPressed(SCE_CTRL_TRIANGLE) || (touchTap && tx >= 378 && tx <= 560 && ty >= 288 && ty <= 328);
+      bool hitBot  = justPressed(SCE_CTRL_SQUARE) || (touchTap && tx >= 190 && tx <= 770 && ty >= 338 && ty <= 374);
+      bool hitDisc = (touchTap && tx >= 190 && tx <= 474 && ty >= 384 && ty <= 422);
+      bool hitBack = justPressed(SCE_CTRL_CIRCLE) || justPressed(SCE_CTRL_START) || (touchTap && tx >= 486 && tx <= 770 && ty >= 384 && ty <= 422);
 
       if (hitHost) {
-        if (net.startHost()) { audio.triggerSfx(4); showToast("SALA CREADA - COMPARTE TU IP"); }
+        if (net.startHostLan()) { audio.triggerSfx(4); showToast("HOST CROSSPLAY LAN LISTO (19450)"); }
         else showToast(net.statusMsg);
       } else if (hitJoin) {
-        if (net.startJoin()) { audio.triggerSfx(3); screen = STATE_PLAYING; showToast(net.statusMsg); }
+        if (net.startJoinTcp()) { audio.triggerSfx(3); screen = STATE_PLAYING; showToast(net.statusMsg); }
+        else showToast(net.statusMsg);
+      } else if (hitHttp) {
+        if (net.startJoinHttpServer()) { audio.triggerSfx(3); screen = STATE_PLAYING; showToast(net.statusMsg); }
         else showToast(net.statusMsg);
       } else if (hitBot) {
         net.aiBotEnabled = !net.aiBotEnabled;
         if (net.aiBotEnabled) {
-          net.remotePeer.x = std::clamp(camX + 3.0f, 4.0f, (float)(WORLD_SIZE - 5));
-          net.remotePeer.z = std::clamp(camZ + 2.0f, 4.0f, (float)(WORLD_SIZE - 5));
-          net.aiGoalX = net.remotePeer.x;
-          net.aiGoalZ = net.remotePeer.z;
+          net.peers[0].x = std::clamp(camX + 3.0f, 4.0f, (float)(WORLD_SIZE - 5));
+          net.peers[0].z = std::clamp(camZ + 2.0f, 4.0f, (float)(WORLD_SIZE - 5));
+          net.aiGoalX = net.peers[0].x;
+          net.aiGoalZ = net.peers[0].z;
           audio.triggerSfx(4);
           showToast("ALIADO IA EN EL REINO");
         } else {
+          if (net.role == VitaNetManager::ROLE_OFFLINE) net.clearPeers();
           showToast("BOT ALIADO DESACTIVADO");
         }
       } else if (hitDisc) {
@@ -935,11 +955,12 @@ int main() {
       }
     }
 
-    // Remote Multiplayer Ally / AI Companion Beacon
-    if (net.remotePeer.active) {
-      float py = world.sampleSmoothHeight(net.remotePeer.x, net.remotePeer.z);
-      if (renderer.isPointVisible({net.remotePeer.x, py + 0.8f, net.remotePeer.z}, 2.0f)) {
-        drawTeammateMarker3D(renderer, net.remotePeer, py, totalTime);
+    // Remote Multiplayer Allies (WEB / VITA / 3DS / WIIU)
+    for (int p = 0; p < VitaNetManager::MAX_PEERS; ++p) {
+      if (!net.peers[p].active) continue;
+      float py = world.sampleSmoothHeight(net.peers[p].x, net.peers[p].z);
+      if (renderer.isPointVisible({net.peers[p].x, py + 0.8f, net.peers[p].z}, 2.0f)) {
+        drawTeammateMarker3D(renderer, net.peers[p], py, totalTime);
       }
     }
 
@@ -1006,61 +1027,95 @@ int main() {
       menuBtn(410, "GENERAR NUEVO MUNDO", 0, colGold);
       menuBtn(456, "SALIR AL LIVEAREA", 0, colCrimson);
     } else if (screen == STATE_MULTIPLAYER) {
-      drawMedievalPanel(sysFB, 170, 58, 620, 412, colPanel, colGold, colGoldDim, 244);
-      drawTextCentered(sysFB, SCREEN_W / 2, 74, "MULTIJUGADOR WI-FI LAN - PS VITA", colGoldHi, 3);
-      drawRect(sysFB, 210, 106, 540, 2, colGold);
+      drawMedievalPanel(sysFB, 140, 40, 680, 464, colPanel, colGold, colGoldDim, 246);
+      drawTextCentered(sysFB, SCREEN_W / 2, 54, "CROSSPLAY: WEB / PS VITA / 3DS / WII U", colGoldHi, 2);
+      drawRect(sysFB, 180, 78, 600, 2, colGold);
 
-      char hostBuf[84];
-      std::snprintf(hostBuf, sizeof(hostBuf), "TU IP: %s   CODIGO SALA: %s", net.localIp, net.roomCode);
-      drawTextCentered(sysFB, SCREEN_W / 2, 118, hostBuf, colCream, 2);
+      char hostBuf[96];
+      std::snprintf(hostBuf, sizeof(hostBuf), "TU IP VITA: %s   |   ESTADO: %s", net.localIp, net.statusMsg);
+      drawTextCentered(sysFB, SCREEN_W / 2, 90, hostBuf, net.connected ? colGreen : colGoldHi, 2);
 
-      char statBuf[72];
-      std::snprintf(statBuf, sizeof(statBuf), "ESTADO: %s", net.statusMsg);
-      drawTextCentered(sysFB, SCREEN_W / 2, 144, statBuf,
-                       net.connected ? colGreen : colGoldHi, 2);
+      // Room code selector (toca [<] / [>] o las 4 letras de VITA-XXXX)
+      drawBoxBorder(sysFB, 190, 122, 94, 32, colPanelHi, colGold, 244);
+      drawTextCentered(sysFB, 237, 130, "< SALA", colCream, 2);
 
-      drawTextCentered(sysFB, SCREEN_W / 2, 172, "IP DEL ANFITRION (DPAD IZQ/DER Y ARR/ABJ):", rgba(212, 196, 160), 2);
+      drawBoxBorder(sysFB, 294, 122, 166, 32, rgba(44, 32, 20), colGoldDim, 244);
+      char prefixBuf[16];
+      std::snprintf(prefixBuf, sizeof(prefixBuf), "%.5s", net.roomCode);
+      drawTextCentered(sysFB, 377, 130, prefixBuf, colGoldHi, 2);
+
+      for (int c = 0; c < 4; ++c) {
+        int cx = 468 + c * 46;
+        drawBoxBorder(sysFB, cx, 122, 42, 32, rgba(92, 56, 22), colGoldHi, 248);
+        char chStr[2] = {net.roomCode[5 + c] ? net.roomCode[5 + c] : '0', '\0'};
+        drawTextCentered(sysFB, cx + 21, 130, chStr, colGoldHi, 2);
+      }
+
+      drawBoxBorder(sysFB, 676, 122, 94, 32, colPanelHi, colGold, 244);
+      drawTextCentered(sysFB, 723, 130, "SALA >", colCream, 2);
+
+      drawTextCentered(sysFB, SCREEN_W / 2, 174, "IP ANFITRION / PC SERVIDOR (DPAD O TACTIL):", rgba(212, 196, 160), 2);
       for (int k = 0; k < 4; ++k) {
         int ox = 250 + k * 120;
         bool sel = (netSelOctet == k);
-        drawBoxBorder(sysFB, ox, 194, 96, 36, sel ? rgba(110, 68, 24) : colPanelHi,
+        drawBoxBorder(sysFB, ox, 204, 96, 34, sel ? rgba(110, 68, 24) : colPanelHi,
                       sel ? colGoldHi : colGoldDim, 248);
         char ob[8];
         std::snprintf(ob, sizeof(ob), "%03u", (unsigned)net.targetIp[k]);
-        drawTextCentered(sysFB, ox + 48, 204, ob, sel ? colGoldHi : colCream, 2);
+        drawTextCentered(sysFB, ox + 48, 213, ob, sel ? colGoldHi : colCream, 2);
       }
 
-      drawBoxBorder(sysFB, 250, 242, 100, 32, colPanelHi, colGold, 242);
-      drawTextCentered(sysFB, 300, 250, "-10 (L)", colCream, 2);
-      drawBoxBorder(sysFB, 360, 242, 100, 32, colPanelHi, colGold, 242);
-      drawTextCentered(sysFB, 410, 250, "-1", colCream, 2);
-      drawBoxBorder(sysFB, 496, 242, 100, 32, colPanelHi, colGold, 242);
-      drawTextCentered(sysFB, 546, 250, "+1", colCream, 2);
-      drawBoxBorder(sysFB, 606, 242, 100, 32, colPanelHi, colGold, 242);
-      drawTextCentered(sysFB, 656, 250, "+10 (R)", colCream, 2);
+      drawBoxBorder(sysFB, 250, 244, 100, 32, colPanelHi, colGold, 242);
+      drawTextCentered(sysFB, 300, 252, "-10 (L)", colCream, 2);
+      drawBoxBorder(sysFB, 360, 244, 100, 32, colPanelHi, colGold, 242);
+      drawTextCentered(sysFB, 410, 252, "-1", colCream, 2);
+      drawBoxBorder(sysFB, 496, 244, 100, 32, colPanelHi, colGold, 242);
+      drawTextCentered(sysFB, 546, 252, "+1", colCream, 2);
+      drawBoxBorder(sysFB, 606, 244, 100, 32, colPanelHi, colGold, 242);
+      drawTextCentered(sysFB, 656, 252, "+10 (R)", colCream, 2);
 
-      drawBoxBorder(sysFB, 230, 294, 240, 40, rgba(42, 92, 46), colGoldHi, 248);
-      drawVitaButtonIcon(sysFB, 242, 305, 'X', colGoldHi);
-      drawText(sysFB, 268, 306, "CREAR SALA", colCream, 2);
+      drawBoxBorder(sysFB, 190, 288, 182, 40, rgba(42, 92, 46), colGoldHi, 248);
+      drawVitaButtonIcon(sysFB, 198, 299, 'X', colGoldHi);
+      drawText(sysFB, 222, 300, "HOST 19450", colCream, 2);
 
-      drawBoxBorder(sysFB, 490, 294, 240, 40, rgba(36, 72, 118), colGoldHi, 248);
-      drawVitaButtonIcon(sysFB, 502, 305, 'T', colGoldHi);
-      drawText(sysFB, 528, 306, "UNIRSE A IP", colCream, 2);
+      drawBoxBorder(sysFB, 378, 288, 182, 40, rgba(36, 72, 118), colGoldHi, 248);
+      drawVitaButtonIcon(sysFB, 386, 299, 'T', colGoldHi);
+      drawText(sysFB, 410, 300, "TCP 19450", colCream, 2);
 
-      drawBoxBorder(sysFB, 230, 346, 500, 38,
+      drawBoxBorder(sysFB, 566, 288, 204, 40, rgba(96, 56, 28), colGoldHi, 248);
+      drawTextCentered(sysFB, 668, 300, "WEB HTTP :3000", colGoldHi, 2);
+
+      drawBoxBorder(sysFB, 190, 338, 580, 36,
                     net.aiBotEnabled ? rgba(92, 62, 22) : colPanelHi,
                     net.aiBotEnabled ? colGoldHi : colGold, 246);
-      drawVitaButtonIcon(sysFB, 242, 356, 'S', colGoldHi);
-      drawText(sysFB, 268, 357,
+      drawVitaButtonIcon(sysFB, 202, 347, 'S', colGoldHi);
+      drawText(sysFB, 228, 348,
                net.aiBotEnabled ? "BOT COMPANERO IA: ACTIVO (PRUEBA SOLO)" : "ACTIVAR BOT COMPANERO IA (PRUEBA)",
                colCream, 2);
 
-      drawBoxBorder(sysFB, 230, 396, 240, 38, colPanelHi, colCrimson, 246);
-      drawTextCentered(sysFB, 350, 407, "DESCONECTAR", rgba(255, 166, 156), 2);
+      drawBoxBorder(sysFB, 190, 384, 284, 38, colPanelHi, colCrimson, 246);
+      drawTextCentered(sysFB, 332, 395, "DESCONECTAR", rgba(255, 166, 156), 2);
 
-      drawBoxBorder(sysFB, 490, 396, 240, 38, colPanelHi, colGold, 246);
-      drawVitaButtonIcon(sysFB, 502, 406, 'O', colGold);
-      drawText(sysFB, 532, 407, "VOLVER", colCream, 2);
+      drawBoxBorder(sysFB, 486, 384, 284, 38, colPanelHi, colGold, 246);
+      drawVitaButtonIcon(sysFB, 498, 394, 'O', colGold);
+      drawText(sysFB, 526, 395, "VOLVER", colCream, 2);
+
+      // Connected cross-platform peers strip
+      char peersBuf[96];
+      int cnt = net.activePeerCount();
+      if (cnt == 0) {
+        std::snprintf(peersBuf, sizeof(peersBuf), "CONECTADOS: SOLO TU (VITA)  |  TCP 19450 = VITA/3DS/WIIU/PC  |  HTTP 3000 = WEB");
+      } else {
+        int off = std::snprintf(peersBuf, sizeof(peersBuf), "ALIADOS (%d): ", cnt);
+        for (int p = 0; p < VitaNetManager::MAX_PEERS && off < 78; ++p) {
+          if (net.peers[p].active) {
+            off += std::snprintf(peersBuf + off, sizeof(peersBuf) - off, "[%s]%s ",
+                                 VitaNetManager::platformTag(net.peers[p].platform), net.peers[p].name);
+          }
+        }
+      }
+      drawTextCentered(sysFB, SCREEN_W / 2, 438, peersBuf, colCream, 1);
+      drawTextCentered(sysFB, SCREEN_W / 2, 464, "PARA JUGAR CON WEB: PON IP DEL PC Y MISMO CODIGO DE SALA", colGold, 2);
     } else if (!photoMode) {
       // Top Left Status Bar
       drawMedievalPanel(sysFB, 8, 6, 860, 42, colPanel, colGold, colGoldDim, 232);
@@ -1116,10 +1171,11 @@ int main() {
         int cz = mmY + (c.gz * MINIMAP_SZ) / WORLD_SIZE;
         drawRect(sysFB, cx - 2, cz - 2, 5, 5, colGoldHi);
       }
-      if (net.remotePeer.active) {
-        int px = mmX + ((int)net.remotePeer.x * MINIMAP_SZ) / WORLD_SIZE;
-        int pz = mmY + ((int)net.remotePeer.z * MINIMAP_SZ) / WORLD_SIZE;
-        ColorRGB pc = getPlayerBannerColor(net.remotePeer.colorIdx);
+      for (int p = 0; p < VitaNetManager::MAX_PEERS; ++p) {
+        if (!net.peers[p].active) continue;
+        int px = mmX + ((int)net.peers[p].x * MINIMAP_SZ) / WORLD_SIZE;
+        int pz = mmY + ((int)net.peers[p].z * MINIMAP_SZ) / WORLD_SIZE;
+        ColorRGB pc = getPlayerBannerColor(net.peers[p].colorIdx);
         drawRect(sysFB, px - 2, pz - 2, 4, 4, rgba(pc.r, pc.g, pc.b));
       }
       int curMx = mmX + (cursorGx * MINIMAP_SZ) / WORLD_SIZE;
@@ -1133,7 +1189,7 @@ int main() {
         if (!world.cities.empty()) {
           const City& c = world.cities[activeCityIdx % world.cities.size()];
           int dist = (int)std::hypot((float)c.gx - kingX, (float)c.gz - kingZ);
-          char cBuf[84];
+          char cBuf[128];
           std::snprintf(cBuf, sizeof(cBuf), "BRUJULA: %s (%d M)  |  DPAD IZQ/DER: VIAJAR A CIUDADES", c.name, dist);
           drawText(sysFB, 24, 508, cBuf, colCream, 2);
         } else {

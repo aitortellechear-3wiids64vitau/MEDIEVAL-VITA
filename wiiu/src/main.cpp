@@ -16,6 +16,7 @@
 #include "world.hpp"
 #include "models.hpp"
 #include "audio_synth.hpp"
+#include "crossplay_net.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -268,11 +269,16 @@ int main(int argc, char** argv) {
   static KingdomWorld world;
   static Renderer3D renderer;
   static AudioWiiU audio;
+  static CrossplayNetManager net;
 
   renderer.init(zBuffer);
   world.generateNaturalWorld(4219U);
   rebuildMinimapWiiU(world, minimapCache);
   audio.init();
+  net.setDefaultIdentity();
+
+  bool netOverlay = false;
+  int netSelOctet = 3;
 
   bool kingMode = false;
   bool horseMounted = false;
@@ -310,6 +316,7 @@ int main(int argc, char** argv) {
     lastPaintGx = gx; lastPaintGz = gz;
     if (demolishMode) {
       if (world.demolishAt(gx, gz)) {
+        net.sendDemolish(gx, gz);
         audio.synth.triggerSfx(2);
         if (!continuous) showToast("ELEMENTO DEMOLIDO");
       }
@@ -317,6 +324,7 @@ int main(int argc, char** argv) {
     }
     bool founded = false;
     world.applyToolAt(gx, gz, selectedTool, buildRot, playerColor, &founded);
+    net.sendTool(gx, gz, selectedTool, buildRot, playerColor);
     if (selectedTool <= TOOL_WATER) {
       minimapCache[(gz * MINIMAP_SZ / WORLD_SIZE) * MINIMAP_SZ + (gx * MINIMAP_SZ / WORLD_SIZE)] =
         (selectedTool == TOOL_WATER) ? rgba(42, 114, 186) :
@@ -403,21 +411,30 @@ int main(int argc, char** argv) {
     }
 
     if (bDown & VPAD_BUTTON_PLUS) {
-      if (saveWorldWiiU(world, kingX, kingZ, playerColor)) showToast("REINO GUARDADO EN SD");
-      else showToast("NO HAY TARJETA SD");
-      audio.synth.triggerSfx(4);
+      if (bHeld & VPAD_BUTTON_ZL) {
+        net.initSystemNet();
+        netOverlay = !netOverlay;
+        audio.synth.triggerSfx(3);
+      } else {
+        if (saveWorldWiiU(world, kingX, kingZ, playerColor)) showToast("REINO GUARDADO EN SD");
+        else showToast("NO HAY TARJETA SD");
+        audio.synth.triggerSfx(4);
+      }
     }
 
-    if ((bDown & VPAD_BUTTON_B) && !kingMode) {
+    if (netOverlay && (bDown & VPAD_BUTTON_B)) {
+      netOverlay = false;
+      audio.synth.triggerSfx(3);
+    } else if ((bDown & VPAD_BUTTON_B) && !kingMode) {
       demolishMode = !demolishMode;
       audio.synth.triggerSfx(3);
     }
-    if ((bDown & VPAD_BUTTON_X) && !kingMode) {
+    if ((bDown & VPAD_BUTTON_X) && !kingMode && !netOverlay) {
       buildRot = (uint8_t)((buildRot + 1) & 3);
       audio.synth.triggerSfx(3);
     }
 
-    if (!kingMode) {
+    if (!kingMode && !netOverlay) {
       if ((bDown & VPAD_BUTTON_UP) || (bDown & VPAD_BUTTON_DOWN)) {
         int d = (bDown & VPAD_BUTTON_DOWN) ? 1 : -1;
         activeCat = (ToolCategory)(((int)activeCat + d + 4) % 4);
@@ -442,7 +459,7 @@ int main(int argc, char** argv) {
     float fwdX = -std::sin(camYaw), fwdZ = -std::cos(camYaw);
     float rightX = std::cos(camYaw), rightZ = -std::sin(camYaw);
 
-    if (kingMode) {
+    if (kingMode && !netOverlay) {
       float mx = rightX * lx + fwdX * ly;
       float mz = rightZ * lx + fwdZ * ly;
       float mag = std::hypot(mx, mz);
@@ -461,7 +478,7 @@ int main(int argc, char** argv) {
         }
       }
       camX = kingX; camZ = kingZ;
-    } else {
+    } else if (!netOverlay) {
       float panSp = (7.2f + camZoom * 0.35f) * dt;
       camX += (rightX * lx + fwdX * ly) * panSp;
       camZ += (rightZ * lx + fwdZ * ly) * panSp;
@@ -469,7 +486,7 @@ int main(int argc, char** argv) {
     camX = std::clamp(camX, 2.0f, (float)(WORLD_SIZE - 3));
     camZ = std::clamp(camZ, 2.0f, (float)(WORLD_SIZE - 3));
 
-    if (!kingMode) {
+    if (!kingMode && !netOverlay) {
       int cursorGx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
       int cursorGz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
       if (bDown & VPAD_BUTTON_A) {
@@ -485,54 +502,109 @@ int main(int argc, char** argv) {
     if (touchDown && !touchWasDown) {
       VPADTouchData tp{};
       VPADGetTPCalibratedPoint(VPAD_CHAN_0, &tp, &vpad.tpNormal);
-      int tx = std::clamp((int)tp.x / 3, 0, REN_W - 1); // 1280..0 calibrated to ~427x240
+      int tx = std::clamp((int)tp.x / 3, 0, REN_W - 1);
       int ty = std::clamp((int)tp.y / 3, 0, REN_H - 1);
-      // Note VPADGetTPCalibratedPoint outputs 1280x720 coordinates by default
-      if (!kingMode && tx >= 356 && tx <= 420 && ty >= 4 && ty <= 68) {
-        camX = std::clamp((float)((tx - 356) * WORLD_SIZE) / (float)MINIMAP_SZ, 2.0f, (float)(WORLD_SIZE - 3));
-        camZ = std::clamp((float)((ty - 4) * WORLD_SIZE) / (float)MINIMAP_SZ, 2.0f, (float)(WORLD_SIZE - 3));
-        audio.synth.triggerSfx(3);
-      } else if (ty <= 24) {
-        if (tx >= 204 && tx <= 254) {
-          kingMode = !kingMode;
-          if (kingMode) { kingX = camX; kingZ = camZ; } else horseMounted = false;
+
+      if (netOverlay) {
+        // Crossplay Lobby panel bounds: x: 24..403, y: 16..224
+        if (ty >= 20 && ty <= 40 && tx >= 332 && tx <= 398) {
+          netOverlay = false;
           audio.synth.triggerSfx(3);
-        } else if (tx >= 258 && tx <= 308) {
-          if (kingMode) { horseMounted = !horseMounted; audio.synth.triggerSfx(5); }
-          else { demolishMode = !demolishMode; audio.synth.triggerSfx(3); }
-        } else if (tx >= 312 && tx <= 354) {
-          if (saveWorldWiiU(world, kingX, kingZ, playerColor)) showToast("GUARDADO SD");
-          audio.synth.triggerSfx(4);
-        }
-      } else if (!kingMode && ty >= 182 && ty <= 200) {
-        for (int c = 0; c < 4; ++c) {
-          int x0 = 6 + c * 62;
-          if (tx >= x0 && tx <= x0 + 58) {
-            activeCat = (ToolCategory)c;
-            refreshCatTools();
-            selectedTool = catTools[0];
-            demolishMode = false;
-            audio.synth.triggerSfx(3);
-            break;
+        } else if (ty >= 64 && ty <= 86) {
+          if (tx >= 32 && tx <= 60) { net.cycleRoomPreset(-1); audio.synth.triggerSfx(3); }
+          else if (tx >= 270 && tx <= 298) { net.cycleRoomPreset(1); audio.synth.triggerSfx(3); }
+          else if (tx >= 306 && tx <= 396) {
+            net.aiBotEnabled = !net.aiBotEnabled;
+            if (!net.aiBotEnabled && net.role == CrossplayNetManager::ROLE_OFFLINE) net.clearPeers();
+            audio.synth.triggerSfx(4);
+            showToast(net.aiBotEnabled ? "BOT IA ACTIVO" : "BOT IA APAGADO");
+          } else {
+            for (int c = 0; c < 4; ++c) {
+              int cx = 148 + c * 30;
+              if (tx >= cx && tx <= cx + 26) { net.adjustRoomSuffixChar(c, 1); audio.synth.triggerSfx(3); }
+            }
+          }
+        } else if (ty >= 94 && ty <= 118) {
+          for (int k = 0; k < 4; ++k) {
+            int ox = 32 + k * 60;
+            if (tx >= ox && tx <= ox + 54) { netSelOctet = k; audio.synth.triggerSfx(3); }
+          }
+        } else if (ty >= 122 && ty <= 146) {
+          if (tx >= 32 && tx <= 88) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 246) & 255); audio.synth.triggerSfx(3); }
+          else if (tx >= 92 && tx <= 148) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 255) & 255); audio.synth.triggerSfx(3); }
+          else if (tx >= 152 && tx <= 208) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 1) & 255); audio.synth.triggerSfx(3); }
+          else if (tx >= 212 && tx <= 268) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 10) & 255); audio.synth.triggerSfx(3); }
+          else if (tx >= 278 && tx <= 396) { net.disconnect(); net.aiBotEnabled = false; showToast("DESCONECTADO"); }
+        } else if (ty >= 154 && ty <= 182) {
+          if (tx >= 32 && tx <= 148) {
+            if (net.startHostLan()) { audio.synth.triggerSfx(4); showToast("HOST WIIU ACTIVO (19450)"); }
+            else showToast(net.statusMsg);
+          } else if (tx >= 156 && tx <= 272) {
+            if (net.startJoinTcp()) { audio.synth.triggerSfx(3); netOverlay = false; showToast(net.statusMsg); }
+            else showToast(net.statusMsg);
+          } else if (tx >= 280 && tx <= 396) {
+            if (net.startJoinHttpServer()) { audio.synth.triggerSfx(3); netOverlay = false; showToast(net.statusMsg); }
+            else showToast(net.statusMsg);
           }
         }
-        if (tx >= 324 && tx <= 420) {
-          int gx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
-          int gz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
-          placeAt(gx, gz, false);
-        }
-      } else if (!kingMode && ty >= 202 && ty <= 238) {
-        int slot = (tx - 6) / 52;
-        if (slot >= 0 && slot < (int)catTools.size()) {
-          selectedTool = catTools[slot];
-          demolishMode = false;
+      } else {
+        if (!kingMode && tx >= 356 && tx <= 420 && ty >= 4 && ty <= 68) {
+          camX = std::clamp((float)((tx - 356) * WORLD_SIZE) / (float)MINIMAP_SZ, 2.0f, (float)(WORLD_SIZE - 3));
+          camZ = std::clamp((float)((ty - 4) * WORLD_SIZE) / (float)MINIMAP_SZ, 2.0f, (float)(WORLD_SIZE - 3));
           audio.synth.triggerSfx(3);
+        } else if (ty <= 24) {
+          if (tx >= 196 && tx <= 236) {
+            kingMode = !kingMode;
+            if (kingMode) { kingX = camX; kingZ = camZ; } else horseMounted = false;
+            audio.synth.triggerSfx(3);
+          } else if (tx >= 240 && tx <= 280) {
+            if (kingMode) { horseMounted = !horseMounted; audio.synth.triggerSfx(5); }
+            else { demolishMode = !demolishMode; audio.synth.triggerSfx(3); }
+          } else if (tx >= 284 && tx <= 316) {
+            if (saveWorldWiiU(world, kingX, kingZ, playerColor)) showToast("GUARDADO SD");
+            audio.synth.triggerSfx(4);
+          } else if (tx >= 319 && tx <= 351) {
+            net.initSystemNet();
+            netOverlay = true;
+            audio.synth.triggerSfx(3);
+          }
+        } else if (!kingMode && ty >= 182 && ty <= 200) {
+          for (int c = 0; c < 4; ++c) {
+            int x0 = 6 + c * 62;
+            if (tx >= x0 && tx <= x0 + 58) {
+              activeCat = (ToolCategory)c;
+              refreshCatTools();
+              selectedTool = catTools[0];
+              demolishMode = false;
+              audio.synth.triggerSfx(3);
+              break;
+            }
+          }
+          if (tx >= 324 && tx <= 420) {
+            int gx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
+            int gz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
+            placeAt(gx, gz, false);
+          }
+        } else if (!kingMode && ty >= 202 && ty <= 238) {
+          int slot = (tx - 6) / 52;
+          if (slot >= 0 && slot < (int)catTools.size()) {
+            selectedTool = catTools[slot];
+            demolishMode = false;
+            audio.synth.triggerSfx(3);
+          }
         }
       }
     }
     touchWasDown = touchDown;
 
     world.updateVillagers(dt);
+
+    bool netWorldReset = false;
+    char netNotice[64] = "";
+    if (net.update(dt, world, camX, camZ, playerColor, kingMode, netWorldReset, netNotice, sizeof(netNotice))) {
+      rebuildMinimapWiiU(world, minimapCache);
+    }
+    if (netNotice[0] != '\0') showToast(netNotice);
 
     // ================== RENDER 3D (427x240) ==================
     float targetH = world.sampleSmoothHeight(camX, camZ) + (kingMode ? 0.55f : 0.0f);
@@ -617,6 +689,14 @@ int main(int argc, char** argv) {
                      buildRot, playerColor, totalTime, 1);
       }
     }
+    for (int p = 0; p < CrossplayNetManager::MAX_PEERS; ++p) {
+      if (!net.peers[p].active) continue;
+      float py = world.sampleSmoothHeight(net.peers[p].x, net.peers[p].z);
+      if (renderer.isPointVisible({net.peers[p].x, py + 0.8f, net.peers[p].z}, 2.0f)) {
+        drawTeammateMarker3D(renderer, net.peers[p], py, totalTime);
+      }
+    }
+
     renderer.composeToSysFB(renderFB);
 
     // ================== HUD OVERLAY (427x240) ==================
@@ -629,22 +709,29 @@ int main(int argc, char** argv) {
     const uint32_t colCream = rgba(246, 234, 204);
     const uint32_t colCrimson = rgba(188, 46, 38);
 
-    drawMedievalPanelVP(vp, 4, 4, 348, 20, colPanel, colGold, colGoldDim, 232);
+    drawMedievalPanelVP(vp, 4, 4, 349, 20, colPanel, colGold, colGoldDim, 232);
     ColorRGB bc = getPlayerBannerColor(playerColor);
     drawRectVP(vp, 8, 7, 10, 14, rgba(bc.r, bc.g, bc.b));
-    char hdr[48];
-    std::snprintf(hdr, sizeof(hdr), "WIIU C:%d A:%d %dFPS",
-                  (int)world.cities.size(), (int)world.villagers.size(), currentFps);
+    char hdr[56];
+    std::snprintf(hdr, sizeof(hdr), "WIIU C:%d R:%d %dFPS",
+                  (int)world.cities.size(),
+                  net.connected ? (net.activePeerCount() + 1) : 1,
+                  currentFps);
     drawTextVP(vp, 22, 10, hdr, colCream, 1);
 
-    drawBoxBorderVP(vp, 204, 6, 50, 16, kingMode ? rgba(118, 48, 24) : colPanelHi, colGold, 245);
-    drawTextCenteredVP(vp, 229, 10, kingMode ? "REY" : "OBRA", colGoldHi, 1);
+    drawBoxBorderVP(vp, 196, 6, 40, 16, kingMode ? rgba(118, 48, 24) : colPanelHi, colGold, 245);
+    drawTextCenteredVP(vp, 216, 10, kingMode ? "REY" : "OBRA", colGoldHi, 1);
 
-    drawBoxBorderVP(vp, 258, 6, 50, 16, demolishMode ? colCrimson : colPanelHi, colGold, 245);
-    drawTextCenteredVP(vp, 283, 10, kingMode ? (horseMounted ? "JINET" : "PIE") : "DEL", colCream, 1);
+    drawBoxBorderVP(vp, 240, 6, 40, 16, demolishMode ? colCrimson : colPanelHi, colGold, 245);
+    drawTextCenteredVP(vp, 260, 10, kingMode ? (horseMounted ? "JINET" : "PIE") : "DEL", colCream, 1);
 
-    drawBoxBorderVP(vp, 312, 6, 38, 16, rgba(46, 98, 46), colGold, 245);
-    drawTextCenteredVP(vp, 331, 10, "SAVE", colCream, 1);
+    drawBoxBorderVP(vp, 284, 6, 32, 16, rgba(46, 98, 46), colGold, 245);
+    drawTextCenteredVP(vp, 300, 10, "SAVE", colCream, 1);
+
+    bool netAct = net.connected || net.aiBotEnabled || (net.role != CrossplayNetManager::ROLE_OFFLINE);
+    drawBoxBorderVP(vp, 319, 6, 32, 16, netAct ? rgba(44, 102, 48) : colPanelHi,
+                    netAct ? colGoldHi : colGold, 245);
+    drawTextCenteredVP(vp, 335, 10, net.connected ? "ONL" : "SALA", colGoldHi, 1);
 
     // Minimap (64x64 top-right)
     drawBoxBorderVP(vp, 354, 2, MINIMAP_SZ + 4, MINIMAP_SZ + 4, colPanel, colGold, 255);
@@ -655,10 +742,16 @@ int main(int argc, char** argv) {
       drawRectVP(vp, 356 + (c.gx * MINIMAP_SZ) / WORLD_SIZE - 1,
                  4 + (c.gz * MINIMAP_SZ) / WORLD_SIZE - 1, 3, 3, colGoldHi);
     }
+    for (int p = 0; p < CrossplayNetManager::MAX_PEERS; ++p) {
+      if (!net.peers[p].active) continue;
+      ColorRGB pc = getPlayerBannerColor(net.peers[p].colorIdx);
+      drawRectVP(vp, 356 + ((int)net.peers[p].x * MINIMAP_SZ) / WORLD_SIZE - 1,
+                 4 + ((int)net.peers[p].z * MINIMAP_SZ) / WORLD_SIZE - 1, 3, 3, rgba(pc.r, pc.g, pc.b));
+    }
     drawRectVP(vp, 356 + (cursorGx * MINIMAP_SZ) / WORLD_SIZE - 1,
                4 + (cursorGz * MINIMAP_SZ) / WORLD_SIZE - 1, 3, 3, rgba(255, 255, 255));
 
-    if (!kingMode) {
+    if (!kingMode && !netOverlay) {
       static const char* kCat[4] = {"TERR", "EDIF", "DEFE", "NATU"};
       for (int c = 0; c < 4; ++c) {
         int x0 = 6 + c * 62;
@@ -681,9 +774,87 @@ int main(int argc, char** argv) {
         drawBoxBorderVP(vp, sx, 203, 49, 32, sel ? rgba(122, 76, 28) : colPanelHi, sel ? colGoldHi : colGoldDim, 248);
         drawToolIconVP(vp, sx + 11, 204, tid, playerColor);
       }
-    } else {
+    } else if (kingMode && !netOverlay) {
       drawMedievalPanelVP(vp, 6, 206, REN_W - 12, 30, colPanel, colGold, colGoldDim, 242);
       drawTextCenteredVP(vp, REN_W / 2, 217, "STICK IZQ: MOVER | MINUS: CABALLO | L: GALOPE | Y: OBRA", colGoldHi, 1);
+    }
+
+    if (netOverlay) {
+      drawMedievalPanelVP(vp, 24, 16, 380, 208, colPanel, colGoldHi, colGold, 248);
+      drawTextVP(vp, 34, 26, "CROSSPLAY WEB / VITA / 3DS / WII U", colGoldHi, 1);
+      drawBoxBorderVP(vp, 332, 20, 66, 20, rgba(120, 42, 32), colGoldHi, 252);
+      drawTextCenteredVP(vp, 365, 26, "CERRAR", colCream, 1);
+
+      char ipLine[72];
+      std::snprintf(ipLine, sizeof(ipLine), "IP WIIU:%s | %s", net.localIp, net.statusMsg);
+      drawTextVP(vp, 34, 44, ipLine, net.connected ? rgba(112, 224, 128) : colCream, 1);
+      drawTextVP(vp, 34, 54, "CODIGO DE SALA:", colGold, 1);
+
+      // Room code controls (y: 64..86)
+      drawBoxBorderVP(vp, 32, 64, 28, 22, colPanelHi, colGold, 250);
+      drawTextCenteredVP(vp, 46, 71, "<", colCream, 1);
+      drawBoxBorderVP(vp, 64, 64, 80, 22, rgba(44, 32, 20), colGoldDim, 250);
+      char pfx[8];
+      std::snprintf(pfx, sizeof(pfx), "%.5s", net.roomCode);
+      drawTextCenteredVP(vp, 104, 71, pfx, colGoldHi, 1);
+      for (int c = 0; c < 4; ++c) {
+        int cx = 148 + c * 30;
+        drawBoxBorderVP(vp, cx, 64, 26, 22, rgba(96, 58, 22), colGoldHi, 250);
+        char chS[2] = {net.roomCode[5 + c] ? net.roomCode[5 + c] : '0', '\0'};
+        drawTextCenteredVP(vp, cx + 13, 71, chS, colGoldHi, 1);
+      }
+      drawBoxBorderVP(vp, 270, 64, 28, 22, colPanelHi, colGold, 250);
+      drawTextCenteredVP(vp, 284, 71, ">", colCream, 1);
+      drawBoxBorderVP(vp, 306, 64, 90, 22, net.aiBotEnabled ? rgba(92, 62, 22) : colPanelHi, colGold, 250);
+      drawTextCenteredVP(vp, 351, 71, "BOT IA", net.aiBotEnabled ? colGoldHi : colCream, 1);
+
+      // IPv4 octets (y: 94..118)
+      for (int k = 0; k < 4; ++k) {
+        int ox = 32 + k * 60;
+        bool sel = (netSelOctet == k);
+        drawBoxBorderVP(vp, ox, 94, 54, 24, sel ? rgba(110, 68, 24) : colPanelHi,
+                        sel ? colGoldHi : colGoldDim, 250);
+        char ob[8];
+        std::snprintf(ob, sizeof(ob), "%03u", (unsigned)net.targetIp[k]);
+        drawTextCenteredVP(vp, ox + 27, 102, ob, sel ? colGoldHi : colCream, 1);
+      }
+      drawTextVP(vp, 278, 102, "IP PC / HOST", rgba(212, 196, 160), 1);
+
+      // -10 / -1 / +1 / +10 / DESCON (y: 122..146)
+      drawBoxBorderVP(vp, 32, 122, 56, 24, colPanelHi, colGold, 248);
+      drawTextCenteredVP(vp, 60, 130, "-10", colCream, 1);
+      drawBoxBorderVP(vp, 92, 122, 56, 24, colPanelHi, colGold, 248);
+      drawTextCenteredVP(vp, 120, 130, "-1", colCream, 1);
+      drawBoxBorderVP(vp, 152, 122, 56, 24, colPanelHi, colGold, 248);
+      drawTextCenteredVP(vp, 180, 130, "+1", colCream, 1);
+      drawBoxBorderVP(vp, 212, 122, 56, 24, colPanelHi, colGold, 248);
+      drawTextCenteredVP(vp, 240, 130, "+10", colCream, 1);
+      drawBoxBorderVP(vp, 278, 122, 118, 24, colPanelHi, colCrimson, 248);
+      drawTextCenteredVP(vp, 337, 130, "DESCONECTAR", rgba(255, 166, 156), 1);
+
+      // Connect actions (y: 154..182)
+      drawBoxBorderVP(vp, 32, 154, 116, 28, rgba(42, 92, 46), colGoldHi, 252);
+      drawTextCenteredVP(vp, 90, 164, "HOST LAN :19450", colCream, 1);
+      drawBoxBorderVP(vp, 156, 154, 116, 28, rgba(36, 72, 118), colGoldHi, 252);
+      drawTextCenteredVP(vp, 214, 164, "TCP :19450", colCream, 1);
+      drawBoxBorderVP(vp, 280, 154, 116, 28, rgba(96, 56, 28), colGoldHi, 252);
+      drawTextCenteredVP(vp, 338, 164, "WEB :3000", colGoldHi, 1);
+
+      // Peers strip
+      char peersStr[80];
+      int cnt = net.activePeerCount();
+      if (cnt == 0) {
+        std::snprintf(peersStr, sizeof(peersStr), "SOLO TU (WIIU) - TOCA IP Y CODIGO PARA CONECTAR");
+      } else {
+        int off = std::snprintf(peersStr, sizeof(peersStr), "EN SALA(%d):", cnt);
+        for (int p = 0; p < CrossplayNetManager::MAX_PEERS && off < 64; ++p) {
+          if (net.peers[p].active) {
+            off += std::snprintf(peersStr + off, sizeof(peersStr) - off, " [%s]",
+                                 CrossplayNetManager::platformTag(net.peers[p].platform));
+          }
+        }
+      }
+      drawTextVP(vp, 34, 196, peersStr, colCream, 1);
     }
 
     if (toastTimer > 0.0f && toastMsg[0] != '\0') {
@@ -722,6 +893,7 @@ int main(int argc, char** argv) {
     OSScreenFlipBuffersEx(SCREEN_DRC);
   }
 
+  net.shutdown();
   audio.shutdown();
   MEMFreeToDefaultHeap(tvBuf);
   MEMFreeToDefaultHeap(drcBuf);

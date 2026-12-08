@@ -8,6 +8,7 @@
 #include "world.hpp"
 #include "models.hpp"
 #include "audio_synth.hpp"
+#include "crossplay_net.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -214,6 +215,7 @@ int main(int argc, char** argv) {
   static KingdomWorld world;
   static Renderer3D renderer;
   static Audio3DS audio;
+  static CrossplayNetManager net;
 
   renderer.init(zBuffer);
   world.generateNaturalWorld(4219U);
@@ -223,6 +225,8 @@ int main(int argc, char** argv) {
   bool kingMode = false;
   bool horseMounted = false;
   bool demolishMode = false;
+  bool netOverlay = false;
+  int netSelOctet = 3;
   int resDiv = 1; // 1 = 400x240 native, 2 = 200x120 turbo
   uint8_t playerColor = 0;
   uint8_t buildRot = 0;
@@ -256,6 +260,7 @@ int main(int argc, char** argv) {
     lastPaintGx = gx; lastPaintGz = gz;
     if (demolishMode) {
       if (world.demolishAt(gx, gz)) {
+        net.sendDemolish(gx, gz);
         audio.synth.triggerSfx(2);
         if (!continuous) showToast("ELEMENTO DEMOLIDO");
       }
@@ -263,6 +268,7 @@ int main(int argc, char** argv) {
     }
     bool founded = false;
     world.applyToolAt(gx, gz, selectedTool, buildRot, playerColor, &founded);
+    net.sendTool(gx, gz, selectedTool, buildRot, playerColor);
     if (selectedTool <= TOOL_WATER) {
       minimapCache[(gz * MINIMAP_SZ / WORLD_SIZE) * MINIMAP_SZ + (gx * MINIMAP_SZ / WORLD_SIZE)] =
         (selectedTool == TOOL_WATER) ? rgba(42, 114, 186) :
@@ -440,70 +446,124 @@ int main(int argc, char** argv) {
       hidTouchRead(&tp);
       int tx = tp.px, ty = tp.py;
 
-      // Live Minimap tap-to-jump (x: 242..314, y: 6..78)
-      if (!kingMode && tx >= 242 && tx <= 314 && ty >= 6 && ty <= 78) {
-        camX = std::clamp((float)((tx - 242) * WORLD_SIZE) / (float)MINIMAP_SZ, 2.0f, (float)(WORLD_SIZE - 3));
-        camZ = std::clamp((float)((ty - 6) * WORLD_SIZE) / (float)MINIMAP_SZ, 2.0f, (float)(WORLD_SIZE - 3));
-        audio.synth.triggerSfx(3);
-      } else if (ty >= 26 && ty <= 50) {
-        if (tx >= 6 && tx <= 60) { // REY
-          kingMode = !kingMode;
-          if (kingMode) { kingX = camX; kingZ = camZ; } else horseMounted = false;
+      if (netOverlay) {
+        if (ty >= 6 && ty <= 28 && tx >= 246 && tx <= 314) {
+          netOverlay = false;
           audio.synth.triggerSfx(3);
-        } else if (tx >= 64 && tx <= 118) { // CABALLO / DEL
-          if (kingMode) { horseMounted = !horseMounted; audio.synth.triggerSfx(5); }
-          else { demolishMode = !demolishMode; audio.synth.triggerSfx(3); }
-        } else if (tx >= 122 && tx <= 176) { // TURBO 3D
-          resDiv = (resDiv == 1) ? 2 : 1;
-          audio.synth.triggerSfx(3);
-        } else if (tx >= 180 && tx <= 236) { // MUS
-          audio.synth.musicEnabled.store(!audio.synth.musicEnabled.load());
-        }
-      } else if (ty >= 54 && ty <= 78) {
-        if (tx >= 6 && tx <= 78) { // GUARDAR SD
-          if (saveWorld3DS(world, kingX, kingZ, playerColor)) showToast("GUARDADO SD");
-          audio.synth.triggerSfx(4);
-        } else if (tx >= 82 && tx <= 154) { // CARGAR SD
-          if (loadWorld3DS(world, kingX, kingZ, playerColor)) {
-            rebuildMinimap3DS(world, minimapCache);
-            camX = kingX; camZ = kingZ;
-            showToast("CARGADO SD");
+        } else if (ty >= 60 && ty <= 84) {
+          if (tx >= 6 && tx <= 34) { net.cycleRoomPreset(-1); audio.synth.triggerSfx(3); }
+          else if (tx >= 224 && tx <= 252) { net.cycleRoomPreset(1); audio.synth.triggerSfx(3); }
+          else if (tx >= 258 && tx <= 314) {
+            net.aiBotEnabled = !net.aiBotEnabled;
+            if (!net.aiBotEnabled && net.role == CrossplayNetManager::ROLE_OFFLINE) net.clearPeers();
             audio.synth.triggerSfx(4);
-          } else showToast("SIN GUARDADO");
-        } else if (tx >= 158 && tx <= 236) { // COLOR
-          playerColor = (uint8_t)((playerColor + 1) % 6);
-          audio.synth.triggerSfx(3);
-        }
-      } else if (!kingMode && ty >= 86 && ty <= 112) {
-        for (int c = 0; c < 4; ++c) {
-          int x0 = 6 + c * 78;
-          if (tx >= x0 && tx <= x0 + 74) {
-            activeCat = (ToolCategory)c;
-            refreshCatTools();
-            selectedTool = catTools[0];
-            demolishMode = false;
-            audio.synth.triggerSfx(3);
-            break;
+            showToast(net.aiBotEnabled ? "BOT IA ACTIVO" : "BOT IA APAGADO");
+          } else {
+            for (int c = 0; c < 4; ++c) {
+              int cx = 112 + c * 28;
+              if (tx >= cx && tx <= cx + 24) { net.adjustRoomSuffixChar(c, 1); audio.synth.triggerSfx(3); }
+            }
+          }
+        } else if (ty >= 94 && ty <= 122) {
+          for (int k = 0; k < 4; ++k) {
+            int ox = 6 + k * 56;
+            if (tx >= ox && tx <= ox + 50) { netSelOctet = k; audio.synth.triggerSfx(3); }
+          }
+        } else if (ty >= 126 && ty <= 152) {
+          if (tx >= 6 && tx <= 58) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 246) & 255); audio.synth.triggerSfx(3); }
+          else if (tx >= 62 && tx <= 114) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 255) & 255); audio.synth.triggerSfx(3); }
+          else if (tx >= 118 && tx <= 170) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 1) & 255); audio.synth.triggerSfx(3); }
+          else if (tx >= 174 && tx <= 226) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 10) & 255); audio.synth.triggerSfx(3); }
+          else if (tx >= 232 && tx <= 314) { net.disconnect(); net.aiBotEnabled = false; showToast("DESCONECTADO"); }
+        } else if (ty >= 162 && ty <= 192) {
+          if (tx >= 6 && tx <= 104) {
+            if (net.startHostLan()) { audio.synth.triggerSfx(4); showToast("HOST 3DS ACTIVO (19450)"); }
+            else showToast(net.statusMsg);
+          } else if (tx >= 110 && tx <= 208) {
+            if (net.startJoinTcp()) { audio.synth.triggerSfx(3); netOverlay = false; showToast(net.statusMsg); }
+            else showToast(net.statusMsg);
+          } else if (tx >= 214 && tx <= 314) {
+            if (net.startJoinHttpServer()) { audio.synth.triggerSfx(3); netOverlay = false; showToast(net.statusMsg); }
+            else showToast(net.statusMsg);
           }
         }
-      } else if (!kingMode && ty >= 118 && ty <= 212) {
-        int col = (tx - 6) / 78;
-        int row = (ty - 118) / 48;
-        int idx = row * 4 + col;
-        if (col >= 0 && col < 4 && row >= 0 && row < 2 && idx < (int)catTools.size()) {
-          selectedTool = catTools[idx];
-          demolishMode = false;
+      } else {
+        // Live Minimap tap-to-jump (x: 242..314, y: 6..78)
+        if (!kingMode && tx >= 242 && tx <= 314 && ty >= 6 && ty <= 78) {
+          camX = std::clamp((float)((tx - 242) * WORLD_SIZE) / (float)MINIMAP_SZ, 2.0f, (float)(WORLD_SIZE - 3));
+          camZ = std::clamp((float)((ty - 6) * WORLD_SIZE) / (float)MINIMAP_SZ, 2.0f, (float)(WORLD_SIZE - 3));
           audio.synth.triggerSfx(3);
+        } else if (ty >= 26 && ty <= 50) {
+          if (tx >= 6 && tx <= 60) { // REY
+            kingMode = !kingMode;
+            if (kingMode) { kingX = camX; kingZ = camZ; } else horseMounted = false;
+            audio.synth.triggerSfx(3);
+          } else if (tx >= 64 && tx <= 118) { // CABALLO / DEL
+            if (kingMode) { horseMounted = !horseMounted; audio.synth.triggerSfx(5); }
+            else { demolishMode = !demolishMode; audio.synth.triggerSfx(3); }
+          } else if (tx >= 122 && tx <= 176) { // TURBO 3D
+            resDiv = (resDiv == 1) ? 2 : 1;
+            audio.synth.triggerSfx(3);
+          } else if (tx >= 180 && tx <= 236) { // MUS
+            audio.synth.musicEnabled.store(!audio.synth.musicEnabled.load());
+          }
+        } else if (ty >= 54 && ty <= 78) {
+          if (tx >= 6 && tx <= 62) { // GUARDAR SD
+            if (saveWorld3DS(world, kingX, kingZ, playerColor)) showToast("GUARDADO SD");
+            audio.synth.triggerSfx(4);
+          } else if (tx >= 66 && tx <= 122) { // CARGAR SD
+            if (loadWorld3DS(world, kingX, kingZ, playerColor)) {
+              rebuildMinimap3DS(world, minimapCache);
+              camX = kingX; camZ = kingZ;
+              showToast("CARGADO SD");
+              audio.synth.triggerSfx(4);
+            } else showToast("SIN GUARDADO");
+          } else if (tx >= 126 && tx <= 176) { // COLOR
+            playerColor = (uint8_t)((playerColor + 1) % 6);
+            audio.synth.triggerSfx(3);
+          } else if (tx >= 180 && tx <= 236) { // SALA CROSSPLAY
+            net.initSystemNet();
+            netOverlay = true;
+            audio.synth.triggerSfx(3);
+          }
+        } else if (!kingMode && ty >= 86 && ty <= 112) {
+          for (int c = 0; c < 4; ++c) {
+            int x0 = 6 + c * 78;
+            if (tx >= x0 && tx <= x0 + 74) {
+              activeCat = (ToolCategory)c;
+              refreshCatTools();
+              selectedTool = catTools[0];
+              demolishMode = false;
+              audio.synth.triggerSfx(3);
+              break;
+            }
+          }
+        } else if (!kingMode && ty >= 118 && ty <= 212) {
+          int col = (tx - 6) / 78;
+          int row = (ty - 118) / 48;
+          int idx = row * 4 + col;
+          if (col >= 0 && col < 4 && row >= 0 && row < 2 && idx < (int)catTools.size()) {
+            selectedTool = catTools[idx];
+            demolishMode = false;
+            audio.synth.triggerSfx(3);
+          }
+        } else if (!kingMode && ty >= 216 && tx >= 204) {
+          int cursorGx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
+          int cursorGz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
+          placeAt(cursorGx, cursorGz, false);
         }
-      } else if (!kingMode && ty >= 216 && tx >= 204) {
-        int cursorGx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
-        int cursorGz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
-        placeAt(cursorGx, cursorGz, false);
       }
     }
     touchWasDown = touchDown;
 
     world.updateVillagers(dt);
+
+    bool netWorldReset = false;
+    char netNotice[64] = "";
+    if (net.update(dt, world, camX, camZ, playerColor, kingMode, netWorldReset, netNotice, sizeof(netNotice))) {
+      rebuildMinimap3DS(world, minimapCache);
+    }
+    if (netNotice[0] != '\0') showToast(netNotice);
 
     // ================== TOP SCREEN 3D RENDER (400x240) ==================
     float targetH = world.sampleSmoothHeight(camX, camZ) + (kingMode ? 0.55f : 0.0f);
@@ -589,6 +649,14 @@ int main(int argc, char** argv) {
       }
     }
 
+    for (int p = 0; p < CrossplayNetManager::MAX_PEERS; ++p) {
+      if (!net.peers[p].active) continue;
+      float py = world.sampleSmoothHeight(net.peers[p].x, net.peers[p].z);
+      if (renderer.isPointVisible({net.peers[p].x, py + 0.8f, net.peers[p].z}, 2.0f)) {
+        drawTeammateMarker3D(renderer, net.peers[p], py, totalTime);
+      }
+    }
+
     renderer.composeToSysFB(topFB);
 
     // Top Screen crisp status strip
@@ -602,10 +670,11 @@ int main(int argc, char** argv) {
     const uint32_t colCrimson = rgba(188, 46, 38);
 
     drawMedievalPanelVP(topVP, 4, 4, TOP_W - 8, 22, colPanel, colGold, colGoldDim, 225);
-    char hdr[64];
-    std::snprintf(hdr, sizeof(hdr), "REINO 3DS  C:%d  A:%d  %dFPS  %s",
+    char hdr[72];
+    std::snprintf(hdr, sizeof(hdr), "REINO 3DS  C:%d  A:%d  %dFPS  %s  RED:%d",
                   (int)world.cities.size(), (int)world.villagers.size(), currentFps,
-                  kingMode ? "REY" : (demolishMode ? "DEMOL" : "OBRA"));
+                  kingMode ? "REY" : (demolishMode ? "DEL" : "OBRA"),
+                  net.connected ? (net.activePeerCount() + 1) : 1);
     drawTextVP(topVP, 10, 11, hdr, colCream, 1);
 
     if (toastTimer > 0.0f && toastMsg[0] != '\0') {
@@ -619,84 +688,172 @@ int main(int argc, char** argv) {
     drawRectVP(botVP, 0, 0, BOT_W, BOT_H, rgba(20, 14, 10));
     drawMedievalPanelVP(botVP, 2, 2, BOT_W - 4, BOT_H - 4, colPanel, colGold, colGoldDim, 255);
 
-    drawTextVP(botVP, 8, 9, "REINO DE BOLSILLO", colGoldHi, 1);
-    ColorRGB bc = getPlayerBannerColor(playerColor);
-    drawRectVP(botVP, 124, 8, 12, 10, rgba(bc.r, bc.g, bc.b));
+    if (netOverlay) {
+      drawTextVP(botVP, 8, 10, "CROSSPLAY WEB/VITA/3DS/WIIU", colGoldHi, 1);
+      drawBoxBorderVP(botVP, 246, 6, 68, 22, rgba(120, 42, 32), colGoldHi, 250);
+      drawTextCenteredVP(botVP, 280, 13, "CERRAR", colCream, 1);
 
-    // Action row 1 (y: 26..50)
-    drawBoxBorderVP(botVP, 6, 26, 54, 24, kingMode ? rgba(118, 48, 24) : colPanelHi, colGold, 250);
-    drawTextCenteredVP(botVP, 33, 34, "REY", kingMode ? colGoldHi : colCream, 1);
+      char ipLine[56];
+      std::snprintf(ipLine, sizeof(ipLine), "IP 3DS:%s  %s", net.localIp, net.statusMsg);
+      drawTextVP(botVP, 8, 32, ipLine, net.connected ? rgba(112, 224, 128) : colCream, 1);
+      drawTextVP(botVP, 8, 46, "CODIGO DE SALA (TOCA LETRAS):", colGold, 1);
 
-    if (kingMode) {
-      drawBoxBorderVP(botVP, 64, 26, 54, 24, horseMounted ? rgba(102, 66, 28) : colPanelHi, colGold, 250);
-      drawTextCenteredVP(botVP, 91, 34, horseMounted ? "JINET" : "A PIE", colCream, 1);
-    } else {
-      drawBoxBorderVP(botVP, 64, 26, 54, 24, demolishMode ? colCrimson : colPanelHi, colGold, 250);
-      drawTextCenteredVP(botVP, 91, 34, "DEL", demolishMode ? colCream : rgba(244, 178, 164), 1);
-    }
-
-    drawBoxBorderVP(botVP, 122, 26, 54, 24, resDiv == 2 ? rgba(52, 92, 42) : colPanelHi, colGold, 250);
-    drawTextCenteredVP(botVP, 149, 34, resDiv == 2 ? "FAST" : "HD", colGoldHi, 1);
-
-    drawBoxBorderVP(botVP, 180, 26, 56, 24, colPanelHi, colGold, 250);
-    drawTextCenteredVP(botVP, 208, 34, audio.synth.musicEnabled.load() ? "MUS:1" : "MUS:0", colCream, 1);
-
-    // Action row 2 (y: 54..78)
-    drawBoxBorderVP(botVP, 6, 54, 72, 24, rgba(46, 98, 46), colGold, 250);
-    drawTextCenteredVP(botVP, 42, 62, "GUARDAR", colCream, 1);
-
-    drawBoxBorderVP(botVP, 82, 54, 72, 24, colPanelHi, colGold, 250);
-    drawTextCenteredVP(botVP, 118, 62, "CARGAR", colCream, 1);
-
-    drawBoxBorderVP(botVP, 158, 54, 78, 24, colPanelHi, colGold, 250);
-    drawTextCenteredVP(botVP, 197, 62, "COLOR", colGoldHi, 1);
-
-    // Live 72x72 Minimap (x: 242, y: 6)
-    drawBoxBorderVP(botVP, 240, 4, MINIMAP_SZ + 4, MINIMAP_SZ + 4, colPanel, colGold, 255);
-    for (int y = 0; y < MINIMAP_SZ; ++y) {
-      std::memcpy(botFB + (6 + y) * BOT_W + 242, minimapCache + y * MINIMAP_SZ, MINIMAP_SZ * sizeof(uint32_t));
-    }
-    for (const auto& c : world.cities) {
-      int cx = 242 + (c.gx * MINIMAP_SZ) / WORLD_SIZE;
-      int cz = 6 + (c.gz * MINIMAP_SZ) / WORLD_SIZE;
-      drawRectVP(botVP, cx - 1, cz - 1, 3, 3, colGoldHi);
-    }
-    drawRectVP(botVP, 242 + (cursorGx * MINIMAP_SZ) / WORLD_SIZE - 1,
-               6 + (cursorGz * MINIMAP_SZ) / WORLD_SIZE - 1, 3, 3, rgba(255, 255, 255));
-
-    if (!kingMode) {
-      static const char* kCat[4] = {"TERR", "EDIF", "DEFE", "NATU"};
+      // Room code controls (y: 60..84)
+      drawBoxBorderVP(botVP, 6, 60, 28, 24, colPanelHi, colGold, 250);
+      drawTextCenteredVP(botVP, 20, 68, "<", colCream, 1);
+      drawBoxBorderVP(botVP, 38, 60, 70, 24, rgba(44, 32, 20), colGoldDim, 250);
+      char pfx[8];
+      std::snprintf(pfx, sizeof(pfx), "%.5s", net.roomCode);
+      drawTextCenteredVP(botVP, 73, 68, pfx, colGoldHi, 1);
       for (int c = 0; c < 4; ++c) {
-        int x0 = 6 + c * 78;
-        bool act = (activeCat == (ToolCategory)c);
-        drawBoxBorderVP(botVP, x0, 86, 74, 24, act ? rgba(118, 72, 26) : colPanelHi, act ? colGoldHi : colGoldDim, 250);
-        drawTextCenteredVP(botVP, x0 + 37, 94, kCat[c], act ? colGoldHi : colCream, 1);
+        int cx = 112 + c * 28;
+        drawBoxBorderVP(botVP, cx, 60, 24, 24, rgba(96, 58, 22), colGoldHi, 250);
+        char chS[2] = {net.roomCode[5 + c] ? net.roomCode[5 + c] : '0', '\0'};
+        drawTextCenteredVP(botVP, cx + 12, 68, chS, colGoldHi, 1);
       }
+      drawBoxBorderVP(botVP, 224, 60, 28, 24, colPanelHi, colGold, 250);
+      drawTextCenteredVP(botVP, 238, 68, ">", colCream, 1);
+      drawBoxBorderVP(botVP, 258, 60, 56, 24, net.aiBotEnabled ? rgba(92, 62, 22) : colPanelHi, colGold, 250);
+      drawTextCenteredVP(botVP, 286, 68, "BOT IA", net.aiBotEnabled ? colGoldHi : colCream, 1);
 
-      for (size_t i = 0; i < catTools.size() && i < 8; ++i) {
-        ToolId tid = catTools[i];
-        int col = (int)i & 3;
-        int row = (int)i >> 2;
-        int sx = 6 + col * 78;
-        int sy = 116 + row * 48;
-        bool sel = (!demolishMode && selectedTool == tid);
-        drawBoxBorderVP(botVP, sx, sy, 74, 44, sel ? rgba(122, 76, 28) : colPanelHi, sel ? colGoldHi : colGoldDim, 250);
-        drawToolIconVP(botVP, sx + 24, sy + 4, tid, playerColor);
-        drawTextCenteredVP(botVP, sx + 37, sy + 33, kTools[tid].shortCode, sel ? colGoldHi : colCream, 1);
+      // IPv4 octets (y: 94..122)
+      for (int k = 0; k < 4; ++k) {
+        int ox = 6 + k * 56;
+        bool sel = (netSelOctet == k);
+        drawBoxBorderVP(botVP, ox, 94, 50, 28, sel ? rgba(110, 68, 24) : colPanelHi,
+                        sel ? colGoldHi : colGoldDim, 250);
+        char ob[8];
+        std::snprintf(ob, sizeof(ob), "%03u", (unsigned)net.targetIp[k]);
+        drawTextCenteredVP(botVP, ox + 25, 104, ob, sel ? colGoldHi : colCream, 1);
       }
+      drawTextVP(botVP, 234, 104, "IP PC/HOST", rgba(212, 196, 160), 1);
 
-      drawBoxBorderVP(botVP, 6, 215, 194, 20, colPanelHi, colGoldDim, 250);
-      drawTextVP(botVP, 12, 221, demolishMode ? "MODO DEMOLER (B)" : kTools[selectedTool].name, colGoldHi, 1);
+      // -10 / -1 / +1 / +10 / SALIR (y: 126..152)
+      drawBoxBorderVP(botVP, 6, 126, 52, 26, colPanelHi, colGold, 248);
+      drawTextCenteredVP(botVP, 32, 135, "-10", colCream, 1);
+      drawBoxBorderVP(botVP, 62, 126, 52, 26, colPanelHi, colGold, 248);
+      drawTextCenteredVP(botVP, 88, 135, "-1", colCream, 1);
+      drawBoxBorderVP(botVP, 118, 126, 52, 26, colPanelHi, colGold, 248);
+      drawTextCenteredVP(botVP, 144, 135, "+1", colCream, 1);
+      drawBoxBorderVP(botVP, 174, 126, 52, 26, colPanelHi, colGold, 248);
+      drawTextCenteredVP(botVP, 200, 135, "+10", colCream, 1);
+      drawBoxBorderVP(botVP, 232, 126, 82, 26, colPanelHi, colCrimson, 248);
+      drawTextCenteredVP(botVP, 273, 135, "DESCON.", rgba(255, 166, 156), 1);
 
-      drawBoxBorderVP(botVP, 204, 215, 110, 20, rgba(46, 98, 46), colGoldHi, 255);
-      drawTextCenteredVP(botVP, 259, 221, "PONER (A)", colCream, 1);
+      // Connect actions (y: 162..192)
+      drawBoxBorderVP(botVP, 6, 162, 98, 30, rgba(42, 92, 46), colGoldHi, 252);
+      drawTextCenteredVP(botVP, 55, 173, "HOST 19450", colCream, 1);
+      drawBoxBorderVP(botVP, 110, 162, 98, 30, rgba(36, 72, 118), colGoldHi, 252);
+      drawTextCenteredVP(botVP, 159, 173, "TCP 19450", colCream, 1);
+      drawBoxBorderVP(botVP, 214, 162, 100, 30, rgba(96, 56, 28), colGoldHi, 252);
+      drawTextCenteredVP(botVP, 264, 173, "WEB :3000", colGoldHi, 1);
+
+      // Peers strip
+      char peersStr[64];
+      int cnt = net.activePeerCount();
+      if (cnt == 0) {
+        std::snprintf(peersStr, sizeof(peersStr), "SOLO TU (3DS) - PON IP DEL PC Y CODIGO");
+      } else {
+        int off = std::snprintf(peersStr, sizeof(peersStr), "ALIADOS(%d):", cnt);
+        for (int p = 0; p < CrossplayNetManager::MAX_PEERS && off < 50; ++p) {
+          if (net.peers[p].active) {
+            off += std::snprintf(peersStr + off, sizeof(peersStr) - off, " [%s]",
+                                 CrossplayNetManager::platformTag(net.peers[p].platform));
+          }
+        }
+      }
+      drawTextVP(botVP, 8, 208, peersStr, colCream, 1);
     } else {
-      drawMedievalPanelVP(botVP, 10, 96, BOT_W - 20, 130, colPanelHi, colGold, colGoldDim, 250);
-      drawTextCenteredVP(botVP, BOT_W / 2, 110, "MODO REY ACTIVO", colGoldHi, 2);
-      drawTextCenteredVP(botVP, BOT_W / 2, 140, "CIRCLE PAD: MOVER", colCream, 1);
-      drawTextCenteredVP(botVP, BOT_W / 2, 158, "SELECT: MONTAR CABALLO REAL", colCream, 1);
-      drawTextCenteredVP(botVP, BOT_W / 2, 176, "MANTEN B: GALOPAR", colCream, 1);
-      drawTextCenteredVP(botVP, BOT_W / 2, 194, "Y: VOLVER A ARQUITECTO", colCream, 1);
+      drawTextVP(botVP, 8, 9, "REINO DE BOLSILLO", colGoldHi, 1);
+      ColorRGB bc = getPlayerBannerColor(playerColor);
+      drawRectVP(botVP, 124, 8, 12, 10, rgba(bc.r, bc.g, bc.b));
+
+      // Action row 1 (y: 26..50)
+      drawBoxBorderVP(botVP, 6, 26, 54, 24, kingMode ? rgba(118, 48, 24) : colPanelHi, colGold, 250);
+      drawTextCenteredVP(botVP, 33, 34, "REY", kingMode ? colGoldHi : colCream, 1);
+
+      if (kingMode) {
+        drawBoxBorderVP(botVP, 64, 26, 54, 24, horseMounted ? rgba(102, 66, 28) : colPanelHi, colGold, 250);
+        drawTextCenteredVP(botVP, 91, 34, horseMounted ? "JINET" : "A PIE", colCream, 1);
+      } else {
+        drawBoxBorderVP(botVP, 64, 26, 54, 24, demolishMode ? colCrimson : colPanelHi, colGold, 250);
+        drawTextCenteredVP(botVP, 91, 34, "DEL", demolishMode ? colCream : rgba(244, 178, 164), 1);
+      }
+
+      drawBoxBorderVP(botVP, 122, 26, 54, 24, resDiv == 2 ? rgba(52, 92, 42) : colPanelHi, colGold, 250);
+      drawTextCenteredVP(botVP, 149, 34, resDiv == 2 ? "FAST" : "HD", colGoldHi, 1);
+
+      drawBoxBorderVP(botVP, 180, 26, 56, 24, colPanelHi, colGold, 250);
+      drawTextCenteredVP(botVP, 208, 34, audio.synth.musicEnabled.load() ? "MUS:1" : "MUS:0", colCream, 1);
+
+      // Action row 2 (y: 54..78)
+      drawBoxBorderVP(botVP, 6, 54, 56, 24, rgba(46, 98, 46), colGold, 250);
+      drawTextCenteredVP(botVP, 34, 62, "GUARD", colCream, 1);
+
+      drawBoxBorderVP(botVP, 66, 54, 56, 24, colPanelHi, colGold, 250);
+      drawTextCenteredVP(botVP, 94, 62, "CARGAR", colCream, 1);
+
+      drawBoxBorderVP(botVP, 126, 54, 50, 24, colPanelHi, colGold, 250);
+      drawTextCenteredVP(botVP, 151, 62, "COLOR", colGoldHi, 1);
+
+      bool netAct = net.connected || net.aiBotEnabled || (net.role != CrossplayNetManager::ROLE_OFFLINE);
+      drawBoxBorderVP(botVP, 180, 54, 56, 24, netAct ? rgba(44, 102, 48) : colPanelHi,
+                      netAct ? colGoldHi : colGold, 250);
+      drawTextCenteredVP(botVP, 208, 62, net.connected ? "ONL." : "SALA", colGoldHi, 1);
+
+      // Live 72x72 Minimap (x: 242, y: 6)
+      drawBoxBorderVP(botVP, 240, 4, MINIMAP_SZ + 4, MINIMAP_SZ + 4, colPanel, colGold, 255);
+      for (int y = 0; y < MINIMAP_SZ; ++y) {
+        std::memcpy(botFB + (6 + y) * BOT_W + 242, minimapCache + y * MINIMAP_SZ, MINIMAP_SZ * sizeof(uint32_t));
+      }
+      for (const auto& c : world.cities) {
+        int cx = 242 + (c.gx * MINIMAP_SZ) / WORLD_SIZE;
+        int cz = 6 + (c.gz * MINIMAP_SZ) / WORLD_SIZE;
+        drawRectVP(botVP, cx - 1, cz - 1, 3, 3, colGoldHi);
+      }
+      for (int p = 0; p < CrossplayNetManager::MAX_PEERS; ++p) {
+        if (!net.peers[p].active) continue;
+        ColorRGB pc = getPlayerBannerColor(net.peers[p].colorIdx);
+        drawRectVP(botVP, 242 + ((int)net.peers[p].x * MINIMAP_SZ) / WORLD_SIZE - 1,
+                   6 + ((int)net.peers[p].z * MINIMAP_SZ) / WORLD_SIZE - 1, 3, 3, rgba(pc.r, pc.g, pc.b));
+      }
+      drawRectVP(botVP, 242 + (cursorGx * MINIMAP_SZ) / WORLD_SIZE - 1,
+                 6 + (cursorGz * MINIMAP_SZ) / WORLD_SIZE - 1, 3, 3, rgba(255, 255, 255));
+
+      if (!kingMode) {
+        static const char* kCat[4] = {"TERR", "EDIF", "DEFE", "NATU"};
+        for (int c = 0; c < 4; ++c) {
+          int x0 = 6 + c * 78;
+          bool act = (activeCat == (ToolCategory)c);
+          drawBoxBorderVP(botVP, x0, 86, 74, 24, act ? rgba(118, 72, 26) : colPanelHi, act ? colGoldHi : colGoldDim, 250);
+          drawTextCenteredVP(botVP, x0 + 37, 94, kCat[c], act ? colGoldHi : colCream, 1);
+        }
+
+        for (size_t i = 0; i < catTools.size() && i < 8; ++i) {
+          ToolId tid = catTools[i];
+          int col = (int)i & 3;
+          int row = (int)i >> 2;
+          int sx = 6 + col * 78;
+          int sy = 116 + row * 48;
+          bool sel = (!demolishMode && selectedTool == tid);
+          drawBoxBorderVP(botVP, sx, sy, 74, 44, sel ? rgba(122, 76, 28) : colPanelHi, sel ? colGoldHi : colGoldDim, 250);
+          drawToolIconVP(botVP, sx + 24, sy + 4, tid, playerColor);
+          drawTextCenteredVP(botVP, sx + 37, sy + 33, kTools[tid].shortCode, sel ? colGoldHi : colCream, 1);
+        }
+
+        drawBoxBorderVP(botVP, 6, 215, 194, 20, colPanelHi, colGoldDim, 250);
+        drawTextVP(botVP, 12, 221, demolishMode ? "MODO DEMOLER (B)" : kTools[selectedTool].name, colGoldHi, 1);
+
+        drawBoxBorderVP(botVP, 204, 215, 110, 20, rgba(46, 98, 46), colGoldHi, 255);
+        drawTextCenteredVP(botVP, 259, 221, "PONER (A)", colCream, 1);
+      } else {
+        drawMedievalPanelVP(botVP, 10, 96, BOT_W - 20, 130, colPanelHi, colGold, colGoldDim, 250);
+        drawTextCenteredVP(botVP, BOT_W / 2, 110, "MODO REY ACTIVO", colGoldHi, 2);
+        drawTextCenteredVP(botVP, BOT_W / 2, 140, "CIRCLE PAD: MOVER", colCream, 1);
+        drawTextCenteredVP(botVP, BOT_W / 2, 158, "SELECT: MONTAR CABALLO REAL", colCream, 1);
+        drawTextCenteredVP(botVP, BOT_W / 2, 176, "MANTEN B: GALOPAR", colCream, 1);
+        drawTextCenteredVP(botVP, BOT_W / 2, 194, "Y: VOLVER A ARQUITECTO", colCream, 1);
+      }
     }
 
     // Transfer software buffers to 3DS hardware framebuffers
@@ -711,6 +868,7 @@ int main(int argc, char** argv) {
     gspWaitForVBlank();
   }
 
+  net.shutdown();
   audio.shutdown();
   gfxExit();
   return 0;
