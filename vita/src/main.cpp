@@ -237,7 +237,7 @@ int main() {
   bool demolishMode = false;
   bool kingMode = false;
   bool horseMounted = false;
-  int resDiv = 1; // 1 = HD 960x544, 2 = Turbo 60fps 480x272
+  int resDiv = 2; // Default: 480x272 render, composed to 960x544 at a 30 FPS cap
   uint8_t playerColor = 0;
   uint8_t buildRot = 0;
   ToolCategory activeCat = CAT_EDIFICIOS;
@@ -320,6 +320,7 @@ int main() {
   int currentFps = 60;
 
   while (appRunning) {
+    const int frameStartVcount = sceDisplayGetVcount();
     uint64_t nowUs = sceKernelGetProcessTimeWide();
     float dt = (float)(nowUs - lastTimeUs) * 1e-6f;
     lastTimeUs = nowUs;
@@ -654,7 +655,7 @@ int main() {
       float ly = applyStickCurve(ctrl.ly);
 
       if (kingMode) {
-        float moveX = rightX * lx - fwdX * ly;
+        float moveX = rightX * -lx - fwdX * ly; // Vita left-stick X is inverted for king movement
         float moveZ = rightZ * lx - fwdZ * ly;
         float mag = std::hypot(moveX, moveZ);
         if (mag > 0.04f) {
@@ -739,10 +740,10 @@ int main() {
                 screen = STATE_MULTIPLAYER;
                 audio.triggerSfx(3);
                 handledUi = true;
-              } else if (fx >= 530 && fx <= 618) { // HD / 60FPS toggle
+              } else if (fx >= 530 && fx <= 618) { // Resolution toggle (both modes capped at 30 FPS)
                 resDiv = (resDiv == 1) ? 2 : 1;
                 audio.triggerSfx(3);
-                showToast(resDiv == 2 ? "MODO TURBO 60FPS ACTIVO" : "MODO HD 960X544 ACTIVO");
+                showToast(resDiv == 2 ? "MODO 30FPS ESTABLE 480X272" : "MODO HD 960X544 (30FPS) ");
                 handledUi = true;
               } else if (fx >= 624 && fx <= 708) { // REY toggle
                 kingMode = !kingMode;
@@ -1140,7 +1141,7 @@ int main() {
       drawTextCentered(sysFB, 483, 20, net.connected ? "ONLINE" : (net.aiBotEnabled ? "BOT IA" : "SALA"), colCream, 2);
 
       drawBoxBorder(sysFB, 530, 12, 88, 30, resDiv == 2 ? rgba(52, 92, 42) : colPanelHi, colGold, 245);
-      drawTextCentered(sysFB, 574, 20, resDiv == 2 ? "60FPS" : "HD 3D", colGoldHi, 2);
+      drawTextCentered(sysFB, 574, 20, resDiv == 2 ? "30FPS" : "HD 30", colGoldHi, 2);
 
       drawBoxBorder(sysFB, 624, 12, 84, 30, kingMode ? rgba(118, 48, 24) : colPanelHi, colGold, 245);
       drawTextCentered(sysFB, 666, 20, kingMode ? "REY" : "OBRA", colGoldHi, 2);
@@ -1255,7 +1256,11 @@ int main() {
     frameBuf.width = SCREEN_W;
     frameBuf.height = SCREEN_H;
     sceDisplaySetFrameBuf(&frameBuf, SCE_DISPLAY_SETBUF_NEXTFRAME);
-    sceDisplayWaitVblankStart();
+    // Pace the whole frame to two display refreshes (30 FPS on the Vita's 60 Hz screen).
+    // Rendering time is included in this interval, avoiding an extra full-frame wait.
+    while ((sceDisplayGetVcount() - frameStartVcount) < 2) {
+      sceDisplayWaitVblankStart();
+    }
     fbIdx ^= 1;
   }
 
