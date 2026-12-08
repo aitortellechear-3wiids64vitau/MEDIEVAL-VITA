@@ -655,7 +655,7 @@ int main() {
       float ly = applyStickCurve(ctrl.ly);
 
       if (kingMode) {
-        float moveX = rightX * -lx - fwdX * ly; // Vita left-stick X is inverted for king movement
+        float moveX = rightX * lx - fwdX * ly;
         float moveZ = rightZ * lx - fwdZ * ly;
         float mag = std::hypot(moveX, moveZ);
         if (mag > 0.04f) {
@@ -868,7 +868,8 @@ int main() {
     int cursorGx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
     int cursorGz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
 
-    int visRad = std::clamp((int)(camZoom * 0.95f) + 6, 13, 18);
+    // Vita software rasterizer: bound visible tiles to reduce CPU raster work.
+    int visRad = std::clamp((int)(camZoom * 0.42f) + 5, 8, 12);
     int minX = std::max(0, cursorGx - visRad);
     int maxX = std::min(WORLD_SIZE - 2, cursorGx + visRad);
     int minZ = std::max(0, cursorGz - visRad);
