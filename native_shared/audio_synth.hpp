@@ -97,6 +97,11 @@ struct AudioSynthCore {
       spawnVoice(240.0f, 0.15f, 0.06f, 3, 1.5f, 0.9985f);
     } else if (id == 6) { // Water droplet
       spawnVoice(480.0f, 0.14f, 0.16f, 0, 4.0f, 1.00025f);
+    } else if (id == 7) { // Sword swing & metallic clash
+      spawnVoice(740.0f, 0.16f, 0.12f, 0, 2.0f, 0.9991f);
+      spawnVoice(320.0f, 0.15f, 0.10f, 3, 2.0f, 0.9986f);
+    } else if (id == 8) { // Hurt / raid thud
+      spawnVoice(116.0f, 0.26f, 0.20f, 3, 2.0f, 0.9982f);
     }
   }
 

@@ -54,6 +54,9 @@ bool saveWorld3DS(const KingdomWorld& w, float kingX, float kingZ, uint8_t pColo
   hdr.kingX = kingX;
   hdr.kingZ = kingZ;
   hdr.playerColor = pColor;
+  hdr.reserved[0] = (uint8_t)w.gameMode;
+  hdr.reserved[1] = (uint8_t)std::clamp(w.kingHp, 0, 255);
+  hdr.reserved[2] = (uint8_t)std::min(255, w.kingKills);
 
   std::fwrite(&hdr, sizeof(hdr), 1, f);
   std::fwrite(w.tileType, sizeof(w.tileType), 1, f);
@@ -82,6 +85,9 @@ bool loadWorld3DS(KingdomWorld& w, float& kingX, float& kingZ, uint8_t& pColor) 
   kingX = hdr.kingX;
   kingZ = hdr.kingZ;
   pColor = hdr.playerColor % 6;
+  w.setGameMode(hdr.reserved[0] == 1 ? MODE_COMBAT : MODE_PEACEFUL);
+  if (hdr.reserved[1] > 0) w.kingHp = std::min((int)hdr.reserved[1], w.kingMaxHp);
+  w.kingKills = (int)hdr.reserved[2];
 
   std::fread(w.tileType, sizeof(w.tileType), 1, f);
   std::fread(w.heightQ, sizeof(w.heightQ), 1, f);
@@ -105,6 +111,7 @@ bool loadWorld3DS(KingdomWorld& w, float& kingX, float& kingZ, uint8_t& pColor) 
       }
     }
   }
+  w.rebuildBuildingRegistryFromWorld();
   return true;
 }
 
@@ -222,6 +229,7 @@ int main(int argc, char** argv) {
   rebuildMinimap3DS(world, minimapCache);
   audio.init();
 
+  bool modeSelectOverlay = true;
   bool kingMode = false;
   bool horseMounted = false;
   bool demolishMode = false;
@@ -256,18 +264,26 @@ int main(int argc, char** argv) {
   refreshCatTools();
 
   auto placeAt = [&](int gx, int gz, bool continuous) {
+    if (net.pvpAliveState != 0 || net.pvpMatchEnded) {
+      if (!continuous) {
+        showToast(net.pvpMatchEnded ? "PARTIDA TERMINADA" :
+                  (net.pvpAliveState == 2 ? "ESPECTADOR - BLOQUEADO" : "ESPERANDO REAPARICION"));
+      }
+      return;
+    }
     if (continuous && gx == lastPaintGx && gz == lastPaintGz) return;
     lastPaintGx = gx; lastPaintGz = gz;
     if (demolishMode) {
       if (world.demolishAt(gx, gz)) {
         net.sendDemolish(gx, gz);
+        net.hostCheckMatchState(world, playerColor, toastMsg, sizeof(toastMsg));
         audio.synth.triggerSfx(2);
         if (!continuous) showToast("ELEMENTO DEMOLIDO");
       }
       return;
     }
     bool founded = false;
-    world.applyToolAt(gx, gz, selectedTool, buildRot, playerColor, &founded);
+    world.applyToolAt(gx, gz, selectedTool, buildRot, playerColor, &founded, net.localSlot);
     net.sendTool(gx, gz, selectedTool, buildRot, playerColor);
     if (selectedTool <= TOOL_WATER) {
       minimapCache[(gz * MINIMAP_SZ / WORLD_SIZE) * MINIMAP_SZ + (gx * MINIMAP_SZ / WORLD_SIZE)] =
@@ -316,6 +332,57 @@ int main(int argc, char** argv) {
     u32 kDown = hidKeysDown();
     u32 kHeld = hidKeysHeld();
 
+    if (modeSelectOverlay) {
+      camYaw += dt * 0.16f;
+      if (kDown & KEY_DLEFT) { world.setGameMode(MODE_PEACEFUL); net.aiBotEnabled = false; audio.synth.triggerSfx(3); }
+      if (kDown & KEY_DRIGHT) { world.setGameMode(MODE_COMBAT); net.aiBotEnabled = true; net.aiRivalMode = true; audio.synth.triggerSfx(3); }
+      if (kDown & KEY_A) {
+        if (world.gameMode == MODE_COMBAT) { net.aiBotEnabled = true; net.aiRivalMode = true; }
+        modeSelectOverlay = false;
+        audio.synth.triggerSfx(4);
+        showToast(world.gameMode == MODE_COMBAT ? "MULTI + IA RIVAL: PON CUARTELES" : "MODO PACIFICO SOLO ACTIVO");
+      } else if (kDown & KEY_Y) {
+        if (loadWorld3DS(world, kingX, kingZ, playerColor)) {
+          if (world.gameMode == MODE_COMBAT) world.setGameMode(MODE_PEACEFUL);
+          rebuildMinimap3DS(world, minimapCache);
+          camX = kingX; camZ = kingZ;
+          modeSelectOverlay = false;
+          audio.synth.triggerSfx(4);
+          showToast("PARTIDA SD CARGADA (SOLO PACIFICO)");
+        } else {
+          showToast("SIN GUARDADO PREVIO");
+        }
+      }
+      bool tDown = (kHeld & KEY_TOUCH) != 0;
+      if (tDown && !touchWasDown) {
+        touchPosition tp{};
+        hidTouchRead(&tp);
+        int tx = tp.px, ty = tp.py;
+        if (ty >= 44 && ty <= 148) {
+          if (tx >= 10 && tx <= 156) { world.setGameMode(MODE_PEACEFUL); net.aiBotEnabled = false; audio.synth.triggerSfx(3); }
+          else if (tx >= 164 && tx <= 310) { world.setGameMode(MODE_COMBAT); net.aiBotEnabled = true; net.aiRivalMode = true; audio.synth.triggerSfx(3); }
+        } else if (ty >= 160 && ty <= 202) {
+          if (tx >= 10 && tx <= 198) {
+            if (world.gameMode == MODE_COMBAT) { net.aiBotEnabled = true; net.aiRivalMode = true; }
+            modeSelectOverlay = false;
+            audio.synth.triggerSfx(4);
+            showToast(world.gameMode == MODE_COMBAT ? "MULTI + IA RIVAL: PON CUARTELES" : "MODO PACIFICO SOLO ACTIVO");
+          } else if (tx >= 204 && tx <= 310) {
+            if (loadWorld3DS(world, kingX, kingZ, playerColor)) {
+              if (world.gameMode == MODE_COMBAT) world.setGameMode(MODE_PEACEFUL);
+              rebuildMinimap3DS(world, minimapCache);
+              camX = kingX; camZ = kingZ;
+              modeSelectOverlay = false;
+              audio.synth.triggerSfx(4);
+              showToast("PARTIDA SD CARGADA (SOLO PACIFICO)");
+            } else {
+              showToast("SIN GUARDADO PREVIO");
+            }
+          }
+        }
+      }
+      touchWasDown = tDown;
+    } else {
     if (kDown & KEY_START) {
       // Quick Exit check if holding SELECT+START, otherwise save progress to SDMC
       if (kHeld & KEY_SELECT) break;
@@ -343,21 +410,42 @@ int main(int argc, char** argv) {
     if (kHeld & KEY_ZL) camZoom = std::min(22.0f, camZoom + 10.0f * dt);
     if (kHeld & KEY_ZR) camZoom = std::max(6.0f, camZoom - 10.0f * dt);
 
-    if (kDown & KEY_Y) {
-      kingMode = !kingMode;
-      if (kingMode) {
-        kingX = std::clamp(camX, 2.0f, (float)(WORLD_SIZE - 3));
-        kingZ = std::clamp(camZ, 2.0f, (float)(WORLD_SIZE - 3));
-        showToast("MODO REY ACTIVO");
-      } else {
-        horseMounted = false;
-        showToast("MODO ARQUITECTO");
+    if (net.pvpMatchEnded && !netOverlay) {
+      if (kDown & KEY_A) {
+        net.sendRematch(world, playerColor);
+        audio.synth.triggerSfx(4);
+        showToast("INICIANDO REVANCHA...");
+      } else if (kDown & KEY_B) {
+        net.disconnect();
+        net.aiBotEnabled = false;
+        world.setGameMode(MODE_PEACEFUL);
+        audio.synth.triggerSfx(3);
+        showToast("SALISTE DE LA SALA");
       }
-      audio.synth.triggerSfx(3);
+    }
+
+    if (kDown & KEY_Y) {
+      if (net.pvpAliveState != 0 || net.pvpMatchEnded) {
+        kingMode = false;
+        horseMounted = false;
+        showToast(net.pvpMatchEnded ? "PARTIDA TERMINADA" :
+                  (net.pvpAliveState == 2 ? "MODO ESPECTADOR" : "ESPERANDO REAPARICION"));
+      } else {
+        kingMode = !kingMode;
+        if (kingMode) {
+          kingX = std::clamp(camX, 2.0f, (float)(WORLD_SIZE - 3));
+          kingZ = std::clamp(camZ, 2.0f, (float)(WORLD_SIZE - 3));
+          showToast("MODO REY ACTIVO");
+        } else {
+          horseMounted = false;
+          showToast("MODO ARQUITECTO");
+        }
+        audio.synth.triggerSfx(3);
+      }
     }
 
     if (kDown & KEY_SELECT) {
-      if (kingMode) {
+      if (kingMode && net.pvpAliveState == 0 && !net.pvpMatchEnded) {
         horseMounted = !horseMounted;
         audio.synth.triggerSfx(5);
         showToast(horseMounted ? "CABALLO REAL MONTADO" : "A PIE");
@@ -367,11 +455,17 @@ int main(int argc, char** argv) {
       }
     }
 
-    if (kDown & KEY_B && !kingMode) {
+    if (kDown & KEY_B && !kingMode && !net.pvpMatchEnded && net.pvpAliveState == 0) {
       demolishMode = !demolishMode;
       audio.synth.triggerSfx(3);
     }
-    if (kDown & KEY_X && !kingMode) {
+    if (kDown & KEY_X && netOverlay && net.pvpAliveState == 0 && !net.pvpMatchEnded) {
+      GameMode nxt = (world.gameMode == MODE_COMBAT) ? MODE_PEACEFUL : MODE_COMBAT;
+      world.setGameMode(nxt);
+      net.sendGameMode(nxt);
+      audio.synth.triggerSfx(4);
+      showToast(nxt == MODE_COMBAT ? "MODO SALA: PELEAS" : "MODO SALA: PACIFICO");
+    } else if (kDown & KEY_X && !kingMode && !net.pvpMatchEnded && net.pvpAliveState == 0) {
       buildRot = (uint8_t)((buildRot + 1) & 3);
       audio.synth.triggerSfx(3);
     }
@@ -428,14 +522,36 @@ int main(int argc, char** argv) {
     camX = std::clamp(camX, 2.0f, (float)(WORLD_SIZE - 3));
     camZ = std::clamp(camZ, 2.0f, (float)(WORLD_SIZE - 3));
 
-    if (!kingMode) {
-      int cursorGx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
-      int cursorGz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
-      if (kDown & KEY_A) {
-        lastPaintGx = -1; lastPaintGz = -1;
-        placeAt(cursorGx, cursorGz, false);
-      } else if ((kHeld & KEY_A) && (selectedTool <= TOOL_ELEV_DOWN || demolishMode)) {
-        placeAt(cursorGx, cursorGz, true);
+    if (!net.pvpMatchEnded && net.pvpAliveState == 0) {
+      if (!kingMode) {
+        int cursorGx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
+        int cursorGz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
+        if (kDown & KEY_A) {
+          lastPaintGx = -1; lastPaintGz = -1;
+          placeAt(cursorGx, cursorGz, false);
+        } else if ((kHeld & KEY_A) && (selectedTool <= TOOL_ELEV_DOWN || demolishMode)) {
+          placeAt(cursorGx, cursorGz, true);
+        }
+      } else if (kDown & KEY_A) {
+        int res = world.kingSwordStrike(kingX, kingZ, kingYaw, playerColor);
+        bool hitKing = false;
+        if (net.isRealMultiplayer() && world.gameMode == MODE_COMBAT) {
+          for (int p = 0; p < CrossplayNetManager::MAX_PEERS; ++p) {
+            if (net.aiBotEnabled && p == CrossplayNetManager::MAX_PEERS - 1) continue;
+            const PeerMarker& pk = net.peers[p];
+            if (!pk.active || !pk.isKing || pk.aliveState != 0) continue;
+            if (std::hypot(pk.x - kingX, pk.z - kingZ) <= 4.2f) {
+              char pNotice[64] = "";
+              net.sendPvpHit(pk.slot, 25, world, playerColor, kingX, kingZ, kingMode, pNotice, sizeof(pNotice));
+              if (pNotice[0] != '\0') showToast(pNotice);
+              else showToast("ESPADAZO AL REY RIVAL!");
+              hitKing = true;
+              break;
+            }
+          }
+        }
+        audio.synth.triggerSfx((res > 0 || hitKing) ? 7 : 3);
+        if (res >= 10) showToast("ENEMIGO DERROTADO (+10 HP)");
       }
     }
 
@@ -455,9 +571,15 @@ int main(int argc, char** argv) {
           else if (tx >= 224 && tx <= 252) { net.cycleRoomPreset(1); audio.synth.triggerSfx(3); }
           else if (tx >= 258 && tx <= 314) {
             net.aiBotEnabled = !net.aiBotEnabled;
-            if (!net.aiBotEnabled && net.role == CrossplayNetManager::ROLE_OFFLINE) net.clearPeers();
+            net.aiRivalMode = true;
+            net.aiCityGx = -1;
+            net.aiCityGz = -1;
+            if (!net.aiBotEnabled && net.role == CrossplayNetManager::ROLE_OFFLINE) {
+              net.clearPeers();
+              if (world.gameMode == MODE_COMBAT) world.setGameMode(MODE_PEACEFUL);
+            }
             audio.synth.triggerSfx(4);
-            showToast(net.aiBotEnabled ? "BOT IA ACTIVO" : "BOT IA APAGADO");
+            showToast(net.aiBotEnabled ? "IA RIVAL ACTIVA" : "IA RIVAL APAGADA");
           } else {
             for (int c = 0; c < 4; ++c) {
               int cx = 112 + c * 28;
@@ -474,7 +596,12 @@ int main(int argc, char** argv) {
           else if (tx >= 62 && tx <= 114) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 255) & 255); audio.synth.triggerSfx(3); }
           else if (tx >= 118 && tx <= 170) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 1) & 255); audio.synth.triggerSfx(3); }
           else if (tx >= 174 && tx <= 226) { net.targetIp[netSelOctet] = (uint8_t)((net.targetIp[netSelOctet] + 10) & 255); audio.synth.triggerSfx(3); }
-          else if (tx >= 232 && tx <= 314) { net.disconnect(); net.aiBotEnabled = false; showToast("DESCONECTADO"); }
+          else if (tx >= 232 && tx <= 314) {
+            net.disconnect();
+            net.aiBotEnabled = false;
+            if (world.gameMode == MODE_COMBAT) world.setGameMode(MODE_PEACEFUL);
+            showToast("DESCONECTADO (PACIFICO EN SOLO)");
+          }
         } else if (ty >= 162 && ty <= 192) {
           if (tx >= 6 && tx <= 104) {
             if (net.startHostLan()) { audio.synth.triggerSfx(4); showToast("HOST 3DS ACTIVO (19450)"); }
@@ -487,6 +614,24 @@ int main(int argc, char** argv) {
             else showToast(net.statusMsg);
           }
         }
+      } else if (net.pvpMatchEnded) {
+        if (ty >= 184 && ty <= 222) {
+          if (tx >= 12 && tx <= 154) {
+            net.sendRematch(world, playerColor);
+            audio.synth.triggerSfx(4);
+            showToast("INICIANDO REVANCHA...");
+          } else if (tx >= 166 && tx <= 308) {
+            net.disconnect();
+            net.aiBotEnabled = false;
+            world.setGameMode(MODE_PEACEFUL);
+            audio.synth.triggerSfx(3);
+            showToast("SALISTE DE LA SALA");
+          }
+        } else if (ty >= 54 && ty <= 78 && tx >= 180 && tx <= 236) {
+          net.initSystemNet();
+          netOverlay = true;
+          audio.synth.triggerSfx(3);
+        }
       } else {
         // Live Minimap tap-to-jump (x: 242..314, y: 6..78)
         if (!kingMode && tx >= 242 && tx <= 314 && ty >= 6 && ty <= 78) {
@@ -495,11 +640,16 @@ int main(int argc, char** argv) {
           audio.synth.triggerSfx(3);
         } else if (ty >= 26 && ty <= 50) {
           if (tx >= 6 && tx <= 60) { // REY
-            kingMode = !kingMode;
-            if (kingMode) { kingX = camX; kingZ = camZ; } else horseMounted = false;
-            audio.synth.triggerSfx(3);
+            if (net.pvpAliveState != 0) {
+              showToast(net.pvpAliveState == 2 ? "MODO ESPECTADOR" : "ESPERANDO REAPARICION");
+            } else {
+              kingMode = !kingMode;
+              if (kingMode) { kingX = camX; kingZ = camZ; } else horseMounted = false;
+              audio.synth.triggerSfx(3);
+            }
           } else if (tx >= 64 && tx <= 118) { // CABALLO / DEL
-            if (kingMode) { horseMounted = !horseMounted; audio.synth.triggerSfx(5); }
+            if (net.pvpAliveState != 0) showToast("ACCION BLOQUEADA");
+            else if (kingMode) { horseMounted = !horseMounted; audio.synth.triggerSfx(5); }
             else { demolishMode = !demolishMode; audio.synth.triggerSfx(3); }
           } else if (tx >= 122 && tx <= 176) { // TURBO 3D
             resDiv = (resDiv == 1) ? 2 : 1;
@@ -526,7 +676,7 @@ int main(int argc, char** argv) {
             netOverlay = true;
             audio.synth.triggerSfx(3);
           }
-        } else if (!kingMode && ty >= 86 && ty <= 112) {
+        } else if (net.pvpAliveState == 0 && !kingMode && ty >= 86 && ty <= 112) {
           for (int c = 0; c < 4; ++c) {
             int x0 = 6 + c * 78;
             if (tx >= x0 && tx <= x0 + 74) {
@@ -538,7 +688,7 @@ int main(int argc, char** argv) {
               break;
             }
           }
-        } else if (!kingMode && ty >= 118 && ty <= 212) {
+        } else if (net.pvpAliveState == 0 && !kingMode && ty >= 118 && ty <= 212) {
           int col = (tx - 6) / 78;
           int row = (ty - 118) / 48;
           int idx = row * 4 + col;
@@ -547,23 +697,105 @@ int main(int argc, char** argv) {
             demolishMode = false;
             audio.synth.triggerSfx(3);
           }
-        } else if (!kingMode && ty >= 216 && tx >= 204) {
+        } else if (net.pvpAliveState == 0 && !kingMode && ty >= 216 && tx >= 204) {
           int cursorGx = std::clamp((int)std::round(camX), 0, WORLD_SIZE - 1);
           int cursorGz = std::clamp((int)std::round(camZ), 0, WORLD_SIZE - 1);
           placeAt(cursorGx, cursorGz, false);
+        } else if (net.pvpAliveState == 0 && kingMode && ty >= 198 && ty <= 228 && tx >= 200 && tx <= 308) {
+          int res = world.kingSwordStrike(kingX, kingZ, kingYaw, playerColor);
+          bool hitKing = false;
+          if (net.isRealMultiplayer() && world.gameMode == MODE_COMBAT) {
+            for (int p = 0; p < CrossplayNetManager::MAX_PEERS; ++p) {
+              if (net.aiBotEnabled && p == CrossplayNetManager::MAX_PEERS - 1) continue;
+              const PeerMarker& pk = net.peers[p];
+              if (!pk.active || !pk.isKing || pk.aliveState != 0) continue;
+              if (std::hypot(pk.x - kingX, pk.z - kingZ) <= 4.2f) {
+                char pNotice[64] = "";
+                net.sendPvpHit(pk.slot, 25, world, playerColor, kingX, kingZ, kingMode, pNotice, sizeof(pNotice));
+                if (pNotice[0] != '\0') showToast(pNotice);
+                else showToast("ESPADAZO AL REY RIVAL!");
+                hitKing = true;
+                break;
+              }
+            }
+          }
+          audio.synth.triggerSfx((res > 0 || hitKing) ? 7 : 3);
+          if (res >= 10) showToast("ENEMIGO DERROTADO (+10 HP)");
         }
       }
     }
     touchWasDown = touchDown;
+    } // end if (!modeSelectOverlay)
 
     world.updateVillagers(dt);
+    bool multiCombatAllowed = net.connected || net.aiBotEnabled || (net.role != CrossplayNetManager::ROLE_OFFLINE);
+    if (!modeSelectOverlay && !multiCombatAllowed && world.gameMode == MODE_COMBAT) {
+      world.setGameMode(MODE_PEACEFUL);
+    }
+    if (!modeSelectOverlay) {
+      bool kingHurt = false, kingDefeated = false, towerVolley = false, buildingCollapsed = false;
+      world.updateCombat(dt, kingMode ? kingX : camX, kingMode ? kingZ : camZ,
+                         kingMode && (net.pvpAliveState == 0) && !net.pvpMatchEnded,
+                         playerColor, multiCombatAllowed,
+                         kingHurt, kingDefeated, towerVolley, buildingCollapsed);
+      if (buildingCollapsed) {
+        rebuildMinimap3DS(world, minimapCache);
+        net.hostCheckMatchState(world, playerColor, toastMsg, sizeof(toastMsg));
+        audio.synth.triggerSfx(2);
+        showToast("EDIFICIO DERRUMBADO!");
+      }
+      if (kingDefeated) {
+        if (net.isRealMultiplayer()) {
+          kingMode = false;
+          horseMounted = false;
+          char sdNotice[64] = "";
+          net.sendSelfDead(world, playerColor, sdNotice, sizeof(sdNotice));
+          audio.synth.triggerSfx(8);
+          showToast(sdNotice[0] ? sdNotice : "CAISTE! REAPARECIENDO EN 30S");
+        } else {
+          kingX = 192.0f; kingZ = 192.0f;
+          camX = 192.0f; camZ = 192.0f;
+          audio.synth.triggerSfx(8);
+          showToast("HERIDO - REGRESAS AL REINO (100 HP)");
+        }
+      } else if (kingHurt) {
+        audio.synth.triggerSfx(8);
+      } else if (towerVolley) {
+        audio.synth.triggerSfx(7);
+      }
+    }
 
     bool netWorldReset = false;
     char netNotice[64] = "";
-    if (net.update(dt, world, camX, camZ, playerColor, kingMode, netWorldReset, netNotice, sizeof(netNotice))) {
+    if (net.update(dt, world, kingMode ? kingX : camX, kingMode ? kingZ : camZ, playerColor, kingMode,
+                   netWorldReset, netNotice, sizeof(netNotice), horseMounted, kingYaw, world.swordSwingTimer > 0.0f)) {
       rebuildMinimap3DS(world, minimapCache);
     }
     if (netNotice[0] != '\0') showToast(netNotice);
+    if (net.pvpForceExitKing) {
+      net.pvpForceExitKing = false;
+      kingMode = false;
+      horseMounted = false;
+    }
+    if (net.pvpAliveState != 0) {
+      kingMode = false;
+      horseMounted = false;
+    }
+    if (net.pvpRespawnTeleportPending) {
+      net.pvpRespawnTeleportPending = false;
+      kingX = net.pvpRespawnX;
+      kingZ = net.pvpRespawnZ;
+      camX = kingX;
+      camZ = kingZ;
+      world.kingHp = 100;
+      net.pvpHp = 100;
+      kingMode = true;
+      horseMounted = false;
+      audio.synth.triggerSfx(4);
+    }
+    if (net.isRealMultiplayer() && world.gameMode == MODE_COMBAT && net.pvpAliveState == 0) {
+      if (net.pvpHp < world.kingHp) world.kingHp = net.pvpHp;
+    }
 
     // ================== TOP SCREEN 3D RENDER (400x240) ==================
     float targetH = world.sampleSmoothHeight(camX, camZ) + (kingMode ? 0.55f : 0.0f);
@@ -622,6 +854,9 @@ int main(int argc, char** argv) {
         if (!renderer.isPointVisible({(float)gx, gh + 0.5f, (float)gz}, 2.2f)) continue;
         uint8_t tint = (!kingMode && demolishMode && gx == cursorGx && gz == cursorGz) ? 2 : 0;
         drawObject3D(renderer, ok, {(float)gx, gh, (float)gz}, world.objRot[id], world.objColor[id], totalTime, tint);
+        if (world.objHp[id] < world.objMaxHp[id]) {
+          drawBuildingHpBar3D(renderer, (float)gx, gh, (float)gz, world.objHp[id], world.objMaxHp[id], world.objColor[id]);
+        }
       }
     }
 
@@ -631,9 +866,17 @@ int main(int argc, char** argv) {
       if (renderer.isPointVisible({v.x, gh + 0.3f, v.z}, 1.2f)) drawVillager3D(renderer, v, gh);
     }
 
+    for (const auto& sd : world.soldiers) {
+      if (sd.x < (float)minX - 2.0f || sd.x > (float)maxX + 2.0f ||
+          sd.z < (float)minZ - 2.0f || sd.z > (float)maxZ + 2.0f) continue;
+      float gh = world.sampleSmoothHeight(sd.x, sd.z);
+      if (renderer.isPointVisible({sd.x, gh + 0.5f, sd.z}, 1.5f)) drawSoldier3D(renderer, sd, gh, playerColor);
+    }
+
     if (kingMode) {
-      drawKingAndHorse3D(renderer, kingX, world.sampleSmoothHeight(kingX, kingZ), kingZ,
-                         kingYaw, horseMounted, kingMovePhase, playerColor);
+      float kh = world.sampleSmoothHeight(kingX, kingZ);
+      drawKingAndHorse3D(renderer, kingX, kh, kingZ, kingYaw, horseMounted, kingMovePhase, playerColor);
+      drawKingSwordSlash3D(renderer, kingX, kh, kingZ, kingYaw, world.swordSwingTimer);
     } else {
       float c00 = cornerH(cursorGx, cursorGz), c10 = cornerH(cursorGx + 1, cursorGz);
       float c01 = cornerH(cursorGx, cursorGz + 1), c11 = cornerH(cursorGx + 1, cursorGz + 1);
@@ -669,18 +912,55 @@ int main(int argc, char** argv) {
     const uint32_t colCream = rgba(246, 234, 204);
     const uint32_t colCrimson = rgba(188, 46, 38);
 
+    int shownHp = net.isRealMultiplayer() ? std::min(world.kingHp, net.pvpHp) : world.kingHp;
     drawMedievalPanelVP(topVP, 4, 4, TOP_W - 8, 22, colPanel, colGold, colGoldDim, 225);
-    char hdr[72];
-    std::snprintf(hdr, sizeof(hdr), "REINO 3DS  C:%d  A:%d  %dFPS  %s  RED:%d",
-                  (int)world.cities.size(), (int)world.villagers.size(), currentFps,
-                  kingMode ? "REY" : (demolishMode ? "DEL" : "OBRA"),
-                  net.connected ? (net.activePeerCount() + 1) : 1);
-    drawTextVP(topVP, 10, 11, hdr, colCream, 1);
+    char hdr[76];
+    if (modeSelectOverlay) {
+      std::snprintf(hdr, sizeof(hdr), "REINO DE BOLSILLO 3DS  |  ELIGE MODO EN LA PANTALLA TACTIL");
+    } else if (world.gameMode == MODE_COMBAT) {
+      std::snprintf(hdr, sizeof(hdr), "3DS HP:%d K:%d  C:%d  %dFPS  %s  R:%d",
+                    shownHp, world.kingKills, (int)world.cities.size(), currentFps,
+                    kingMode ? "REY" : (demolishMode ? "DEL" : "OBRA"),
+                    net.connected ? (net.activePeerCount() + 1) : 1);
+    } else {
+      std::snprintf(hdr, sizeof(hdr), "REINO 3DS  C:%d  A:%d  %dFPS  PAZ  R:%d",
+                    (int)world.cities.size(), (int)world.villagers.size(), currentFps,
+                    net.connected ? (net.activePeerCount() + 1) : 1);
+    }
+    drawTextVP(topVP, 10, 11, hdr, world.gameMode == MODE_COMBAT ? rgba(255, 206, 192) : colCream, 1);
+
+    if (!modeSelectOverlay && !net.pvpMatchEnded && net.isRealMultiplayer() && world.gameMode == MODE_COMBAT) {
+      if (net.pvpAliveState == 1) {
+        int sec = std::max(1, (int)std::ceil(net.pvpRespawnSec));
+        int tcs = world.countTownCentersFor(net.localSlot, playerColor, true);
+        drawMedievalPanelVP(topVP, 40, 30, TOP_W - 80, 30, rgba(96, 24, 24), colGoldHi, colCrimson, 238);
+        char rb[56];
+        std::snprintf(rb, sizeof(rb), "HAS CAIDO - REAPARECIENDO EN %dS (CU:%d)", sec, tcs);
+        drawTextCenteredVP(topVP, TOP_W / 2, 41, rb, colGoldHi, 1);
+      } else if (net.pvpAliveState == 2) {
+        drawMedievalPanelVP(topVP, 34, 30, TOP_W - 68, 26, rgba(38, 22, 52), colGold, colGoldDim, 238);
+        drawTextCenteredVP(topVP, TOP_W / 2, 39, "MODO ESPECTADOR - SIN CENTROS URBANOS", colGoldHi, 1);
+      }
+    }
+
+    if (!modeSelectOverlay && net.pvpMatchEnded) {
+      drawMedievalPanelVP(topVP, 46, 56, 308, 120, colPanel,
+                          net.pvpYouWon ? colGoldHi : colCrimson, colGoldDim, 248);
+      drawTextCenteredVP(topVP, TOP_W / 2, 74,
+                         net.pvpYouWon ? "!HAS GANADO!" : "HAS PERDIDO",
+                         net.pvpYouWon ? colGoldHi : rgba(255, 162, 150), 2);
+      char wStr[56];
+      std::snprintf(wStr, sizeof(wStr), "GANADOR: %s (%dP)",
+                    net.pvpWinnerName[0] ? net.pvpWinnerName : "REY", net.pvpTotalPlayers);
+      drawTextCenteredVP(topVP, TOP_W / 2, 114, wStr, colCream, 1);
+      drawTextCenteredVP(topVP, TOP_W / 2, 146, "(A) REVANCHA   |   (B) SALIR DE SALA", colGold, 1);
+    }
 
     if (toastTimer > 0.0f && toastMsg[0] != '\0') {
       int tw = measureTextWidth(toastMsg, 1) + 18;
-      drawMedievalPanelVP(topVP, (TOP_W - tw) / 2, 30, tw, 18, colPanel, colGoldHi, colGold, 238);
-      drawTextCenteredVP(topVP, TOP_W / 2, 35, toastMsg, colGoldHi, 1);
+      int ty = (!modeSelectOverlay && (net.pvpAliveState != 0 || net.pvpMatchEnded)) ? 196 : 30;
+      drawMedievalPanelVP(topVP, (TOP_W - tw) / 2, ty, tw, 18, colPanel, colGoldHi, colGold, 238);
+      drawTextCenteredVP(topVP, TOP_W / 2, ty + 5, toastMsg, colGoldHi, 1);
     }
 
     // ================== BOTTOM TOUCH SCREEN HUD (320x240) ==================
@@ -688,7 +968,35 @@ int main(int argc, char** argv) {
     drawRectVP(botVP, 0, 0, BOT_W, BOT_H, rgba(20, 14, 10));
     drawMedievalPanelVP(botVP, 2, 2, BOT_W - 4, BOT_H - 4, colPanel, colGold, colGoldDim, 255);
 
-    if (netOverlay) {
+    if (modeSelectOverlay) {
+      drawTextCenteredVP(botVP, BOT_W / 2, 12, "ELIGE EL MODO ANTES DE EMPEZAR", colGoldHi, 1);
+      drawTextCenteredVP(botVP, BOT_W / 2, 26, "(DPAD IZQ / DER O TOCA ABAJO)", rgba(212, 196, 160), 1);
+
+      bool isCombat = (world.gameMode == MODE_COMBAT);
+      drawBoxBorderVP(botVP, 10, 44, 146, 104,
+                      !isCombat ? rgba(38, 86, 44) : colPanelHi,
+                      !isCombat ? colGoldHi : colGoldDim, 250);
+      drawTextCenteredVP(botVP, 83, 62, "SOLO (PACIFICO)", !isCombat ? colGoldHi : colCream, 1);
+      drawTextCenteredVP(botVP, 83, 86, "CREAR CIUDADES", colCream, 1);
+      drawTextCenteredVP(botVP, 83, 102, "SIN COMBATE SOLO", colCream, 1);
+      drawTextCenteredVP(botVP, 83, 122, !isCombat ? "[SELECCIONADO]" : "TOCA AQUI", rgba(176, 234, 176), 1);
+
+      drawBoxBorderVP(botVP, 164, 44, 146, 104,
+                      isCombat ? rgba(114, 34, 30) : colPanelHi,
+                      isCombat ? colGoldHi : colGoldDim, 250);
+      drawTextCenteredVP(botVP, 237, 62, "PELEAS (MULTI+IA)", isCombat ? colGoldHi : colCream, 1);
+      drawTextCenteredVP(botVP, 237, 86, "CUARTELES", colCream, 1);
+      drawTextCenteredVP(botVP, 237, 102, "Y CIUDAD IA RIVAL", colCream, 1);
+      drawTextCenteredVP(botVP, 237, 122, isCombat ? "[SELECCIONADO]" : "TOCA AQUI", rgba(255, 192, 184), 1);
+
+      drawBoxBorderVP(botVP, 10, 160, 188, 42, rgba(102, 46, 24), colGoldHi, 252);
+      drawTextCenteredVP(botVP, 104, 177, "EMPEZAR MUNDO (A)", colGoldHi, 1);
+
+      drawBoxBorderVP(botVP, 204, 160, 106, 42, colPanelHi, colGold, 250);
+      drawTextCenteredVP(botVP, 257, 177, "CARGAR SD (Y)", colCream, 1);
+
+      drawTextCenteredVP(botVP, BOT_W / 2, 214, "CROSSPLAY WEB/VITA/3DS/WIIU LISTO", colGold, 1);
+    } else if (netOverlay) {
       drawTextVP(botVP, 8, 10, "CROSSPLAY WEB/VITA/3DS/WIIU", colGoldHi, 1);
       drawBoxBorderVP(botVP, 246, 6, 68, 22, rgba(120, 42, 32), colGoldHi, 250);
       drawTextCenteredVP(botVP, 280, 13, "CERRAR", colCream, 1);
@@ -752,9 +1060,11 @@ int main(int argc, char** argv) {
       char peersStr[64];
       int cnt = net.activePeerCount();
       if (cnt == 0) {
-        std::snprintf(peersStr, sizeof(peersStr), "SOLO TU (3DS) - PON IP DEL PC Y CODIGO");
+        std::snprintf(peersStr, sizeof(peersStr), "SOLO TU (3DS) | [X] MODO:%s",
+                      world.gameMode == MODE_COMBAT ? "PELEAS" : "PAZ");
       } else {
-        int off = std::snprintf(peersStr, sizeof(peersStr), "ALIADOS(%d):", cnt);
+        int off = std::snprintf(peersStr, sizeof(peersStr), "(%s) ALIADOS:%d",
+                                world.gameMode == MODE_COMBAT ? "PELEAS" : "PAZ", cnt);
         for (int p = 0; p < CrossplayNetManager::MAX_PEERS && off < 50; ++p) {
           if (net.peers[p].active) {
             off += std::snprintf(peersStr + off, sizeof(peersStr) - off, " [%s]",
@@ -820,7 +1130,39 @@ int main(int argc, char** argv) {
       drawRectVP(botVP, 242 + (cursorGx * MINIMAP_SZ) / WORLD_SIZE - 1,
                  6 + (cursorGz * MINIMAP_SZ) / WORLD_SIZE - 1, 3, 3, rgba(255, 255, 255));
 
-      if (!kingMode) {
+      if (net.pvpMatchEnded) {
+        drawMedievalPanelVP(botVP, 8, 86, BOT_W - 16, 144, colPanelHi,
+                            net.pvpYouWon ? colGoldHi : colCrimson, colGoldDim, 250);
+        drawTextCenteredVP(botVP, BOT_W / 2, 102,
+                           net.pvpYouWon ? "!HAS GANADO!" : "HAS PERDIDO",
+                           net.pvpYouWon ? colGoldHi : rgba(255, 162, 150), 2);
+        char wb[56];
+        std::snprintf(wb, sizeof(wb), "GANADOR: %s", net.pvpWinnerName[0] ? net.pvpWinnerName : "REY");
+        drawTextCenteredVP(botVP, BOT_W / 2, 140, wb, colCream, 1);
+        drawTextCenteredVP(botVP, BOT_W / 2, 158, "ELIGE UNA OPCION:", rgba(212, 196, 160), 1);
+
+        drawBoxBorderVP(botVP, 12, 184, 142, 36, rgba(42, 92, 46), colGoldHi, 252);
+        drawTextCenteredVP(botVP, 83, 198, "REVANCHA (A)", colCream, 1);
+
+        drawBoxBorderVP(botVP, 166, 184, 142, 36, rgba(110, 34, 30), colGoldHi, 252);
+        drawTextCenteredVP(botVP, 237, 198, "SALIR SALA (B)", colCream, 1);
+      } else if (net.pvpAliveState == 1 && net.isRealMultiplayer()) {
+        int sec = std::max(1, (int)std::ceil(net.pvpRespawnSec));
+        int tcs = world.countTownCentersFor(net.localSlot, playerColor, true);
+        drawMedievalPanelVP(botVP, 8, 88, BOT_W - 16, 138, rgba(84, 24, 24), colGoldHi, colCrimson, 250);
+        drawTextCenteredVP(botVP, BOT_W / 2, 112, "REY DERROTADO", colGoldHi, 2);
+        char rb[56];
+        std::snprintf(rb, sizeof(rb), "REAPARECIENDO EN %d S", sec);
+        drawTextCenteredVP(botVP, BOT_W / 2, 148, rb, colCream, 1);
+        char cb[56];
+        std::snprintf(cb, sizeof(cb), "CENTROS URBANOS: %d", tcs);
+        drawTextCenteredVP(botVP, BOT_W / 2, 172, cb, rgba(255, 206, 192), 1);
+      } else if (net.pvpAliveState == 2) {
+        drawMedievalPanelVP(botVP, 8, 88, BOT_W - 16, 138, rgba(36, 22, 52), colGold, colGoldDim, 250);
+        drawTextCenteredVP(botVP, BOT_W / 2, 112, "MODO ESPECTADOR", colGoldHi, 2);
+        drawTextCenteredVP(botVP, BOT_W / 2, 150, "SIN CENTROS URBANOS", colCream, 1);
+        drawTextCenteredVP(botVP, BOT_W / 2, 174, "CAMARA LIBRE ACTIVA", rgba(212, 196, 160), 1);
+      } else if (!kingMode) {
         static const char* kCat[4] = {"TERR", "EDIF", "DEFE", "NATU"};
         for (int c = 0; c < 4; ++c) {
           int x0 = 6 + c * 78;
@@ -847,12 +1189,20 @@ int main(int argc, char** argv) {
         drawBoxBorderVP(botVP, 204, 215, 110, 20, rgba(46, 98, 46), colGoldHi, 255);
         drawTextCenteredVP(botVP, 259, 221, "PONER (A)", colCream, 1);
       } else {
-        drawMedievalPanelVP(botVP, 10, 96, BOT_W - 20, 130, colPanelHi, colGold, colGoldDim, 250);
-        drawTextCenteredVP(botVP, BOT_W / 2, 110, "MODO REY ACTIVO", colGoldHi, 2);
-        drawTextCenteredVP(botVP, BOT_W / 2, 140, "CIRCLE PAD: MOVER", colCream, 1);
-        drawTextCenteredVP(botVP, BOT_W / 2, 158, "SELECT: MONTAR CABALLO REAL", colCream, 1);
-        drawTextCenteredVP(botVP, BOT_W / 2, 176, "MANTEN B: GALOPAR", colCream, 1);
-        drawTextCenteredVP(botVP, BOT_W / 2, 194, "Y: VOLVER A ARQUITECTO", colCream, 1);
+        drawMedievalPanelVP(botVP, 10, 92, BOT_W - 20, 138, colPanelHi, colGold, colGoldDim, 250);
+        drawTextCenteredVP(botVP, BOT_W / 2, 104, "MODO REY ACTIVO", colGoldHi, 2);
+        if (world.gameMode == MODE_COMBAT) {
+          char cb[48];
+          std::snprintf(cb, sizeof(cb), "VIDA:%d/100   BAJAS:%d", shownHp, world.kingKills);
+          drawTextCenteredVP(botVP, BOT_W / 2, 130, cb, rgba(255, 198, 186), 1);
+        }
+        drawTextVP(botVP, 18, 150, "CIRCLE PAD: MOVER", colCream, 1);
+        drawTextVP(botVP, 18, 166, "SELECT: CABALLO REAL", colCream, 1);
+        drawTextVP(botVP, 18, 182, "MANTEN B: GALOPAR", colCream, 1);
+        drawTextVP(botVP, 18, 198, "A: ESPADA | Y: OBRA", colGold, 1);
+
+        drawBoxBorderVP(botVP, 200, 198, 108, 26, rgba(132, 36, 32), colGoldHi, 252);
+        drawTextCenteredVP(botVP, 254, 207, "ESPADA (A)", colGoldHi, 1);
       }
     }
 

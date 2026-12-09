@@ -59,7 +59,9 @@ struct CrossplayNetManager {
     PKT_CURSOR = 5,
     PKT_SET_TILE_RAW = 6,
     PKT_CLEAR = 7,
-    PKT_PEER_LEFT = 8
+    PKT_PEER_LEFT = 8,
+    PKT_PVP_HIT = 9,
+    PKT_MATCH_END = 10
   };
 
   struct CpxPacket {
@@ -90,10 +92,18 @@ struct CrossplayNetManager {
     uint8_t rxBuf[1024]{};
     int rxLen = 0;
     char name[16]{};
+    uint8_t hp = 100;
+    uint8_t aliveState = 0; // 0=alive, 1=respawn(30s), 2=spectator
+    float respawnTimer = 0.0f;
+    bool isKing = false;
+    float x = 192.0f;
+    float z = 192.0f;
+    float hitCooldown = 0.0f;
+    uint8_t prevSentSec = 255;
   };
 
   struct HttpAction {
-    uint8_t kind = 0; // 1=tool, 2=demo
+    uint8_t kind = 0; // 1=tool, 2=demo, 3=hit, 4=selfDead, 5=rematch, 6=gmode
     int16_t gx = 0;
     int16_t gz = 0;
     uint8_t toolId = 0;
@@ -160,12 +170,36 @@ struct CrossplayNetManager {
   HttpAction pendingActions[32]{};
   int pendingActionCount = 0;
 
-  // Solo AI Companion Bot
+  // Solo / Multiplayer AI Bot (Ally in Peace OR Rival City+Barracks Empire in Combat)
   bool aiBotEnabled = false;
+  bool aiRivalMode = true;
+  int aiCityGx = -1;
+  int aiCityGz = -1;
+  uint8_t aiStep = 0;
   float aiTimer = 0.0f;
-  float aiGoalX = 196.0f;
-  float aiGoalZ = 196.0f;
+  float aiGoalX = 212.0f;
+  float aiGoalZ = 208.0f;
   uint32_t aiRng = 5511993U;
+
+  // Real Multiplayer PvP State (excluded from AI bots)
+  uint8_t localSlot = 250; // Host uses 250; TCP/HTTP clients use server-assigned slot (1..249)
+  int pvpHp = 100;
+  uint8_t pvpAliveState = 0; // 0=alive, 1=respawn(30s), 2=spectator
+  float pvpRespawnSec = 0.0f;
+  bool pvpMatchEnded = false;
+  bool pvpYouWon = false;
+  uint8_t pvpWinnerSlot = 0;
+  uint8_t pvpWinnerColor = 0;
+  int pvpTotalPlayers = 1;
+  int pvpSurvivors = 1;
+  int pvpTownCenters = 0;
+  char pvpWinnerName[16]{};
+  bool pvpRespawnTeleportPending = false;
+  float pvpRespawnX = 192.0f;
+  float pvpRespawnZ = 192.0f;
+  bool pvpForceExitKing = false;
+  float hostLocalHitCooldown = 0.0f;
+  uint8_t hostLocalPrevSec = 255;
 
 #if defined(__3DS__)
   u32* socMem = nullptr;
@@ -467,11 +501,54 @@ struct CrossplayNetManager {
     return n;
   }
 
+  int activeRealPeerCount() const {
+    if (role == ROLE_OFFLINE) return 0;
+    int n = 0;
+    for (int i = 0; i < MAX_PEERS; ++i) {
+      if (aiBotEnabled && i == MAX_PEERS - 1) continue;
+      if (peers[i].active) ++n;
+    }
+    return n;
+  }
+
+  bool isRealMultiplayer() const {
+    return (role != ROLE_OFFLINE) && (connected || httpJoined) && activeRealPeerCount() >= 1;
+  }
+
+  void resetPvpLocalState() {
+    pvpHp = 100;
+    pvpAliveState = 0;
+    pvpRespawnSec = 0.0f;
+    pvpMatchEnded = false;
+    pvpYouWon = false;
+    pvpWinnerSlot = 0;
+    pvpWinnerColor = 0;
+    pvpTotalPlayers = 1 + activeRealPeerCount();
+    pvpSurvivors = pvpTotalPlayers;
+    pvpWinnerName[0] = '\0';
+    pvpRespawnTeleportPending = false;
+    pvpForceExitKing = false;
+    hostLocalHitCooldown = 0.0f;
+    hostLocalPrevSec = 255;
+    for (int i = 0; i < MAX_PEERS; ++i) {
+      hostSlots[i].hp = 100;
+      hostSlots[i].aliveState = 0;
+      hostSlots[i].respawnTimer = 0.0f;
+      hostSlots[i].hitCooldown = 0.0f;
+      hostSlots[i].prevSentSec = 255;
+      peers[i].hp = 100;
+      peers[i].aliveState = 0;
+      peers[i].respawnSec = 0;
+      peers[i].swingTimer = 0.0f;
+    }
+  }
+
   PeerMarker* findOrAllocPeer(uint8_t slotId, uint8_t plat, const char* nameStr) {
     if (slotId != 0) {
       for (int i = 0; i < MAX_PEERS; ++i) {
         if (peers[i].active && peers[i].slot == slotId) {
           peers[i].idleTimer = 0.0f;
+          if (nameStr && nameStr[0]) std::snprintf(peers[i].name, sizeof(peers[i].name), "%s", nameStr);
           return &peers[i];
         }
       }
@@ -515,6 +592,8 @@ struct CrossplayNetManager {
     httpLastSeq = 0;
     httpRxLen = 0;
     pendingActionCount = 0;
+    localSlot = 250;
+    resetPvpLocalState();
     if (!aiBotEnabled) clearPeers();
   }
 
@@ -544,6 +623,8 @@ struct CrossplayNetManager {
   // 1) HOST LAN MULTI-CONSOLE (Vita / 3DS / Wii U can host up to 6 players on port 19450!)
   bool startHostLan() {
     if (!initSystemNet()) return false;
+    aiBotEnabled = false;
+    clearPeers();
     closeSockets();
 
     listenSock = sockCreateTcp();
@@ -576,6 +657,7 @@ struct CrossplayNetManager {
       return false;
     }
 
+    localSlot = 250;
     role = ROLE_HOST_LAN;
     connected = true;
     std::snprintf(statusMsg, sizeof(statusMsg), "HOST LAN %s:%u", localIp, (unsigned)TCP_PORT);
@@ -585,6 +667,8 @@ struct CrossplayNetManager {
   // 2) JOIN DIRECT TCP (connects to Console Host OR PC server.ts on port 19450!)
   bool startJoinTcp() {
     if (!initSystemNet()) return false;
+    aiBotEnabled = false;
+    clearPeers();
     closeSockets();
 
     clientSock = sockCreateTcp();
@@ -617,6 +701,8 @@ struct CrossplayNetManager {
   // 3) JOIN WEB+CONSOLE HTTP CROSSPLAY SERVER (connects to PC/LAN server.ts on port 3000!)
   bool startJoinHttpServer() {
     if (!initSystemNet()) return false;
+    aiBotEnabled = false;
+    clearPeers();
     closeSockets();
 
     role = ROLE_CLIENT_HTTP;
@@ -661,6 +747,7 @@ struct CrossplayNetManager {
   }
 
   void sendTool(int gx, int gz, ToolId tool, uint8_t rot, uint8_t colorIdx) {
+    if (pvpAliveState != 0 || pvpMatchEnded) return;
     if (role == ROLE_CLIENT_HTTP) {
       if (pendingActionCount < 32) {
         HttpAction& a = pendingActions[pendingActionCount++];
@@ -677,6 +764,7 @@ struct CrossplayNetManager {
     CpxPacket p{};
     p.type = PKT_TOOL;
     p.platform = localPlatform;
+    p.slot = localSlot;
     p.a = (uint8_t)tool;
     p.b = rot & 3;
     p.c = colorIdx % 6;
@@ -687,6 +775,7 @@ struct CrossplayNetManager {
   }
 
   void sendDemolish(int gx, int gz) {
+    if (pvpAliveState != 0 || pvpMatchEnded) return;
     if (role == ROLE_CLIENT_HTTP) {
       if (pendingActionCount < 32) {
         HttpAction& a = pendingActions[pendingActionCount++];
@@ -700,28 +789,334 @@ struct CrossplayNetManager {
     CpxPacket p{};
     p.type = PKT_DEMOLISH;
     p.platform = localPlatform;
+    p.slot = localSlot;
     p.gx = (int16_t)gx;
     p.gz = (int16_t)gz;
     if (role == ROLE_HOST_LAN) broadcastToAllHostPeers(p);
     else if (role == ROLE_CLIENT_TCP) sendRawPktToSock(clientSock, p);
   }
 
-  void sendCursor(float x, float z, uint8_t colorIdx, bool kingMode) {
+  void hostCheckMatchState(KingdomWorld& world, uint8_t localColor, char* outNotice = nullptr, size_t noticeLen = 0) {
+    if (role != ROLE_HOST_LAN || world.gameMode != MODE_COMBAT || pvpMatchEnded) return;
+
+    if (pvpAliveState == 1) {
+      int tcs = world.countTownCentersFor(localSlot, localColor, true);
+      pvpTownCenters = tcs;
+      if (tcs <= 0) {
+        pvpAliveState = 2;
+        pvpHp = 0;
+        pvpRespawnSec = 0.0f;
+        pvpForceExitKing = true;
+        if (outNotice) std::snprintf(outNotice, noticeLen, "SIN CENTROS URBANOS - ESPECTADOR");
+      }
+    }
+
+    int total = 1;
+    int eliminated = (pvpAliveState == 2) ? 1 : 0;
+    int survivors = (pvpAliveState != 2) ? 1 : 0;
+    uint8_t winSlot = (pvpAliveState != 2) ? localSlot : 0;
+    uint8_t winCol = (pvpAliveState != 2) ? localColor : 0;
+    char winName[16]{};
+    if (pvpAliveState != 2) std::snprintf(winName, sizeof(winName), "%s", localName);
+
+    for (int i = 0; i < MAX_PEERS; ++i) {
+      HostSlot& hs = hostSlots[i];
+      if (hs.sock < 0) continue;
+      ++total;
+      if (hs.aliveState == 1) {
+        if (world.countTownCentersFor(hs.slotId, hs.colorIdx, true) <= 0) {
+          hs.aliveState = 2;
+          hs.hp = 0;
+          hs.respawnTimer = 0.0f;
+          hs.isKing = false;
+          PeerMarker* pm = findOrAllocPeer(hs.slotId, hs.platform, hs.name);
+          pm->aliveState = 2;
+          pm->hp = 0;
+          pm->isKing = false;
+          pm->respawnSec = 0;
+        }
+      }
+      if (hs.aliveState == 2) {
+        ++eliminated;
+      } else {
+        ++survivors;
+        winSlot = hs.slotId;
+        winCol = hs.colorIdx;
+        std::snprintf(winName, sizeof(winName), "%s", hs.name);
+      }
+    }
+
+    pvpTotalPlayers = total;
+    pvpSurvivors = survivors;
+
+    if (total >= 2 && eliminated >= 1 && survivors == 1) {
+      pvpMatchEnded = true;
+      pvpWinnerSlot = winSlot;
+      pvpWinnerColor = winCol;
+      std::snprintf(pvpWinnerName, sizeof(pvpWinnerName), "%s", winName);
+      pvpYouWon = (winSlot == localSlot);
+
+      CpxPacket mp{};
+      mp.type = PKT_MATCH_END;
+      mp.platform = localPlatform;
+      mp.slot = winSlot;
+      mp.a = winSlot;
+      mp.b = winCol;
+      mp.c = 1;
+      mp.extra = (uint16_t)total;
+      std::snprintf(mp.name, sizeof(mp.name), "%s", winName);
+      std::snprintf(mp.roomCode, sizeof(mp.roomCode), "%s", roomCode);
+      broadcastToAllHostPeers(mp);
+    }
+  }
+
+  void hostBroadcastPeerPvpCursor(const HostSlot& hs) {
+    CpxPacket cp{};
+    cp.type = PKT_CURSOR;
+    cp.platform = hs.platform;
+    cp.slot = hs.slotId;
+    cp.a = hs.colorIdx % 6;
+    cp.b = (hs.isKing && hs.aliveState == 0) ? 1 : 0;
+    cp.c = (uint8_t)(hs.aliveState & 3);
+    cp.gx = (int16_t)std::clamp((int)std::round(hs.x * 16.0f), 0, 32000);
+    cp.gz = (int16_t)std::clamp((int)std::round(hs.z * 16.0f), 0, 32000);
+    cp.hq = (int16_t)hs.hp;
+    cp.extra = (uint16_t)std::max(0, (int)std::ceil(hs.respawnTimer));
+    std::snprintf(cp.name, sizeof(cp.name), "%s", hs.name);
+    broadcastToAllHostPeers(cp);
+  }
+
+  void hostProcessPvpHit(KingdomWorld& world, uint8_t localColor, float localX, float localZ,
+                         bool localKing, uint8_t attackerSlot, const char* attackerName,
+                         uint8_t attackerPlat, uint8_t attackerColor,
+                         uint8_t targetSlot, uint8_t dmgRaw, char* outNotice = nullptr, size_t noticeLen = 0) {
+    if (role != ROLE_HOST_LAN || world.gameMode != MODE_COMBAT || pvpMatchEnded) return;
+    if (activeRealPeerCount() < 1) return;
+    if (attackerSlot == targetSlot) return;
+
+    float attX = localX, attZ = localZ;
+    bool attValid = false;
+    if (attackerSlot == localSlot) {
+      attValid = (pvpAliveState == 0 && localKing);
+    } else {
+      for (int i = 0; i < MAX_PEERS; ++i) {
+        if (hostSlots[i].sock >= 0 && hostSlots[i].slotId == attackerSlot) {
+          attValid = (hostSlots[i].aliveState == 0 && hostSlots[i].isKing);
+          attX = hostSlots[i].x;
+          attZ = hostSlots[i].z;
+          break;
+        }
+      }
+    }
+    if (!attValid) return;
+
+    int dmg = std::clamp((int)dmgRaw, 10, 50);
+
+    if (targetSlot == localSlot) {
+      if (pvpAliveState != 0 || !localKing || hostLocalHitCooldown > 0.0f) return;
+      if (std::hypot(localX - attX, localZ - attZ) > 5.5f) return;
+      hostLocalHitCooldown = 0.28f;
+      pvpHp = std::max(0, pvpHp - dmg);
+      CpxPacket hpkt{};
+      hpkt.type = PKT_PVP_HIT;
+      hpkt.platform = attackerPlat;
+      hpkt.slot = attackerSlot;
+      hpkt.a = localSlot;
+      hpkt.b = (uint8_t)dmg;
+      hpkt.c = attackerColor % 6;
+      hpkt.hq = (int16_t)pvpHp;
+      std::snprintf(hpkt.name, sizeof(hpkt.name), "%s", attackerName);
+      broadcastToAllHostPeers(hpkt);
+      if (pvpHp <= 0) {
+        pvpAliveState = 1;
+        pvpRespawnSec = 30.0f;
+        pvpForceExitKing = true;
+        if (outNotice) std::snprintf(outNotice, noticeLen, "CAISTE EN DUELO! 30S REAPARECER");
+        hostCheckMatchState(world, localColor, outNotice, noticeLen);
+      } else if (outNotice) {
+        std::snprintf(outNotice, noticeLen, "%s TE GOLPEO (-%d HP)", attackerName, dmg);
+      }
+      return;
+    }
+
+    for (int i = 0; i < MAX_PEERS; ++i) {
+      HostSlot& tgt = hostSlots[i];
+      if (tgt.sock < 0 || tgt.slotId != targetSlot) continue;
+      if (tgt.aliveState != 0 || !tgt.isKing || tgt.hitCooldown > 0.0f) return;
+      if (std::hypot(tgt.x - attX, tgt.z - attZ) > 5.5f) return;
+      tgt.hitCooldown = 0.28f;
+      tgt.hp = (uint8_t)std::max(0, (int)tgt.hp - dmg);
+
+      PeerMarker* pm = findOrAllocPeer(tgt.slotId, tgt.platform, tgt.name);
+      pm->hp = tgt.hp;
+
+      CpxPacket hpkt{};
+      hpkt.type = PKT_PVP_HIT;
+      hpkt.platform = attackerPlat;
+      hpkt.slot = attackerSlot;
+      hpkt.a = tgt.slotId;
+      hpkt.b = (uint8_t)dmg;
+      hpkt.c = attackerColor % 6;
+      hpkt.hq = (int16_t)tgt.hp;
+      std::snprintf(hpkt.name, sizeof(hpkt.name), "%s", attackerName);
+      broadcastToAllHostPeers(hpkt);
+
+      if (tgt.hp == 0) {
+        tgt.aliveState = 1;
+        tgt.respawnTimer = 30.0f;
+        tgt.isKing = false;
+        pm->aliveState = 1;
+        pm->isKing = false;
+        pm->respawnSec = 30;
+        if (outNotice) std::snprintf(outNotice, noticeLen, "REY %s DERROTADO!", tgt.name);
+        hostBroadcastPeerPvpCursor(tgt);
+        hostCheckMatchState(world, localColor, outNotice, noticeLen);
+      }
+      return;
+    }
+  }
+
+  void hostTriggerRematch(KingdomWorld& world, uint8_t localColor) {
+    if (role != ROLE_HOST_LAN) return;
+    resetPvpLocalState();
+    int rx = 192, rz = 192;
+    if (world.findFirstTownCenterFor(localSlot, localColor, true, rx, rz)) {
+      pvpRespawnX = (float)rx;
+      pvpRespawnZ = std::min((float)(WORLD_SIZE - 2), (float)rz + 2.0f);
+      pvpRespawnTeleportPending = true;
+    }
+    for (int i = 0; i < MAX_PEERS; ++i) {
+      HostSlot& hs = hostSlots[i];
+      if (hs.sock < 0) continue;
+      if (world.findFirstTownCenterFor(hs.slotId, hs.colorIdx, true, rx, rz)) {
+        hs.x = (float)rx;
+        hs.z = std::min((float)(WORLD_SIZE - 2), (float)rz + 2.0f);
+      }
+      hostBroadcastPeerPvpCursor(hs);
+    }
+    CpxPacket mp{};
+    mp.type = PKT_MATCH_END;
+    mp.platform = localPlatform;
+    mp.slot = localSlot;
+    mp.c = 0;
+    std::snprintf(mp.roomCode, sizeof(mp.roomCode), "%s", roomCode);
+    broadcastToAllHostPeers(mp);
+  }
+
+  void sendPvpHit(uint8_t targetSlot, uint8_t dmg, KingdomWorld& world, uint8_t localColor,
+                  float localX, float localZ, bool localKing, char* outNotice = nullptr, size_t noticeLen = 0) {
+    if (!isRealMultiplayer() || world.gameMode != MODE_COMBAT || pvpAliveState != 0 || pvpMatchEnded) return;
+    if (role == ROLE_CLIENT_HTTP) {
+      if (pendingActionCount < 32) {
+        HttpAction& a = pendingActions[pendingActionCount++];
+        a.kind = 3;
+        a.gx = (int16_t)targetSlot;
+        a.toolId = dmg;
+      }
+      return;
+    }
+    if (role == ROLE_HOST_LAN) {
+      hostProcessPvpHit(world, localColor, localX, localZ, localKing, localSlot, localName,
+                        localPlatform, localColor, targetSlot, dmg, outNotice, noticeLen);
+      return;
+    }
+    if (role == ROLE_CLIENT_TCP && connected) {
+      CpxPacket p{};
+      p.type = PKT_PVP_HIT;
+      p.platform = localPlatform;
+      p.slot = localSlot;
+      p.a = targetSlot;
+      p.b = dmg;
+      p.c = localColor % 6;
+      std::snprintf(p.name, sizeof(p.name), "%s", localName);
+      sendRawPktToSock(clientSock, p);
+    }
+  }
+
+  void sendSelfDead(KingdomWorld& world, uint8_t localColor, char* outNotice = nullptr, size_t noticeLen = 0) {
+    if (!isRealMultiplayer() || world.gameMode != MODE_COMBAT || pvpAliveState != 0 || pvpMatchEnded) return;
+    if (role == ROLE_CLIENT_HTTP) {
+      if (pendingActionCount < 32) {
+        HttpAction& a = pendingActions[pendingActionCount++];
+        a.kind = 4;
+      }
+      pvpForceExitKing = true;
+      return;
+    }
+    if (role == ROLE_HOST_LAN) {
+      pvpHp = 0;
+      pvpAliveState = 1;
+      pvpRespawnSec = 30.0f;
+      pvpForceExitKing = true;
+      hostCheckMatchState(world, localColor, outNotice, noticeLen);
+      return;
+    }
+    if (role == ROLE_CLIENT_TCP && connected) {
+      pvpForceExitKing = true;
+      CpxPacket p{};
+      p.type = PKT_PVP_HIT;
+      p.platform = localPlatform;
+      p.slot = localSlot;
+      p.extra = 999;
+      sendRawPktToSock(clientSock, p);
+    }
+  }
+
+  void sendRematch(KingdomWorld& world, uint8_t localColor) {
+    if (role == ROLE_CLIENT_HTTP) {
+      if (pendingActionCount < 32) {
+        HttpAction& a = pendingActions[pendingActionCount++];
+        a.kind = 5;
+      }
+      return;
+    }
+    if (role == ROLE_HOST_LAN) {
+      hostTriggerRematch(world, localColor);
+      return;
+    }
+    if (role == ROLE_CLIENT_TCP && connected) {
+      CpxPacket p{};
+      p.type = PKT_MATCH_END;
+      p.platform = localPlatform;
+      p.slot = localSlot;
+      p.c = 0;
+      sendRawPktToSock(clientSock, p);
+    }
+  }
+
+  void sendGameMode(GameMode gm) {
+    if (role == ROLE_CLIENT_HTTP) {
+      if (pendingActionCount < 32) {
+        HttpAction& a = pendingActions[pendingActionCount++];
+        a.kind = 6;
+        a.toolId = (gm == MODE_COMBAT) ? 1 : 0;
+      }
+    }
+  }
+
+  void sendCursor(float x, float z, uint8_t colorIdx, bool kingMode,
+                  bool mounted = false, bool swinging = false) {
     if (role != ROLE_HOST_LAN && role != ROLE_CLIENT_TCP) return;
     if (!connected) return;
+    uint8_t flags = (uint8_t)((pvpAliveState & 3) | (swinging ? 4 : 0) | (mounted ? 8 : 0));
     CpxPacket p{};
     p.type = PKT_CURSOR;
     p.platform = localPlatform;
+    p.slot = localSlot;
     p.a = colorIdx % 6;
-    p.b = kingMode ? 1 : 0;
+    p.b = (kingMode && pvpAliveState == 0) ? 1 : 0;
+    p.c = flags;
     p.gx = (int16_t)std::clamp((int)std::round(x * 16.0f), 0, 32000);
     p.gz = (int16_t)std::clamp((int)std::round(z * 16.0f), 0, 32000);
+    p.hq = (int16_t)std::clamp(pvpHp, 0, 100);
+    p.extra = (uint16_t)std::max(0, (int)std::ceil(pvpRespawnSec));
     std::snprintf(p.name, sizeof(p.name), "%s", localName);
     if (role == ROLE_HOST_LAN) broadcastToAllHostPeers(p);
     else sendRawPktToSock(clientSock, p);
   }
 
-  bool beginHttpRequest(HttpOp op, const KingdomWorld& world, float localX, float localZ, uint8_t localColor, bool localKing) {
+  bool beginHttpRequest(HttpOp op, const KingdomWorld& world, float localX, float localZ, uint8_t localColor,
+                        bool localKing, bool localMounted = false, float localYaw = 0.0f, bool localSwinging = false) {
     char ipStr[32];
     std::snprintf(ipStr, sizeof(ipStr), "%u.%u.%u.%u",
                   targetIp[0], targetIp[1], targetIp[2], targetIp[3]);
@@ -737,7 +1132,7 @@ struct CrossplayNetManager {
     httpRxLen = 0;
 
     if (rc >= 0) {
-      sendHttpPayload(op, world, localX, localZ, localColor, localKing);
+      sendHttpPayload(op, world, localX, localZ, localColor, localKing, localMounted, localYaw, localSwinging);
       httpPhase = HTTP_WAIT_RESP;
     } else {
       httpPhase = HTTP_CONNECTING;
@@ -745,7 +1140,8 @@ struct CrossplayNetManager {
     return true;
   }
 
-  bool sendHttpPayload(HttpOp op, const KingdomWorld& world, float localX, float localZ, uint8_t localColor, bool localKing) {
+  bool sendHttpPayload(HttpOp op, const KingdomWorld& world, float localX, float localZ, uint8_t localColor,
+                       bool localKing, bool localMounted = false, float localYaw = 0.0f, bool localSwinging = false) {
     if (httpSock < 0) return false;
     char req[2048];
     char body[1280];
@@ -768,10 +1164,12 @@ struct CrossplayNetManager {
     } else if (op == OP_PUSH) {
       int off = std::snprintf(body, sizeof(body),
                               "HEAD|%s|%s|%s|%u|%s\n"
-                              "CUR|%.2f|%.2f|%d|%u\n",
+                              "CUR|%.2f|%.2f|%d|%u|%d|%.2f|%d\n",
                               roomCode, playerId, platformTag(localPlatform),
                               (unsigned)(localColor % 6), localName,
-                              localX, localZ, localKing ? 1 : 0, (unsigned)(localColor % 6));
+                              localX, localZ, (localKing && pvpAliveState == 0) ? 1 : 0,
+                              (unsigned)(localColor % 6), localMounted ? 1 : 0, localYaw,
+                              localSwinging ? 1 : 0);
       for (int i = 0; i < pendingActionCount && off < (int)sizeof(body) - 48; ++i) {
         const HttpAction& a = pendingActions[i];
         if (a.kind == 1) {
@@ -780,6 +1178,15 @@ struct CrossplayNetManager {
         } else if (a.kind == 2) {
           off += std::snprintf(body + off, sizeof(body) - off, "DEMO|%d|%d\n",
                                (int)a.gx, (int)a.gz);
+        } else if (a.kind == 3) {
+          off += std::snprintf(body + off, sizeof(body) - off, "HIT|%d|%u\n",
+                               (int)a.gx, (unsigned)a.toolId);
+        } else if (a.kind == 4) {
+          off += std::snprintf(body + off, sizeof(body) - off, "SELFDEAD\n");
+        } else if (a.kind == 5) {
+          off += std::snprintf(body + off, sizeof(body) - off, "REMATCH\n");
+        } else if (a.kind == 6) {
+          off += std::snprintf(body + off, sizeof(body) - off, "GMODE|%u\n", (unsigned)a.toolId);
         }
       }
       pendingActionCount = 0;
@@ -802,7 +1209,7 @@ struct CrossplayNetManager {
     return sent > 0;
   }
 
-  bool parseHttpResponse(KingdomWorld& world, char* outNotice, size_t noticeLen) {
+  bool parseHttpResponse(KingdomWorld& world, uint8_t localColor, char* outNotice, size_t noticeLen) {
     httpRx[std::min(httpRxLen, (int)sizeof(httpRx) - 1)] = '\0';
     const char* body = std::strstr(httpRx, "\r\n\r\n");
     if (!body) return false;
@@ -825,8 +1232,10 @@ struct CrossplayNetManager {
         char rBuf[16]{};
         int seq = 0;
         unsigned seed = world.seed;
-        if (std::sscanf(line + 3, "%15[^|]|%d|%u", rBuf, &seq, &seed) >= 2) {
+        int rSlot = 0;
+        if (std::sscanf(line + 3, "%15[^|]|%d|%u|%d", rBuf, &seq, &seed, &rSlot) >= 2) {
           httpLastSeq = seq;
+          if (rSlot > 0 && rSlot < 250) localSlot = (uint8_t)rSlot;
           if (!httpJoined) {
             httpJoined = true;
             connected = true;
@@ -846,6 +1255,54 @@ struct CrossplayNetManager {
           clearPeers();
           refreshedRoster = true;
         }
+      } else if (line[0] == 'G' && line[1] == 'M' && line[2] == '|') {
+        int gm = std::atoi(line + 3);
+        GameMode targetGm = (gm == 1) ? MODE_COMBAT : MODE_PEACEFUL;
+        if (world.gameMode != targetGm) {
+          world.setGameMode(targetGm);
+          if (targetGm == MODE_PEACEFUL) resetPvpLocalState();
+        }
+      } else if (line[0] == 'M' && line[1] == 'Y' && line[2] == '|') {
+        // MY|hp|aliveState|respawnSec|tcCount
+        int hp = 100, aSt = 0, rSec = 0, tc = 0;
+        if (std::sscanf(line + 3, "%d|%d|%d|%d", &hp, &aSt, &rSec, &tc) >= 3) {
+          uint8_t prevSt = pvpAliveState;
+          pvpHp = std::clamp(hp, 0, 100);
+          pvpAliveState = (uint8_t)std::clamp(aSt, 0, 2);
+          pvpRespawnSec = (float)std::max(0, rSec);
+          pvpTownCenters = std::max(0, tc);
+          if (prevSt == 0 && pvpAliveState != 0) {
+            pvpForceExitKing = true;
+            if (outNotice) {
+              std::snprintf(outNotice, noticeLen, pvpAliveState == 2 ? "SIN CENTROS URBANOS - ESPECTADOR" : "CAISTE! REAPARECIENDO EN 30S");
+            }
+          } else if (prevSt == 1 && pvpAliveState == 0) {
+            int rx = 192, rz = 192;
+            if (world.findFirstTownCenterFor(localSlot, localColor, true, rx, rz)) {
+              pvpRespawnX = (float)rx;
+              pvpRespawnZ = std::min((float)(WORLD_SIZE - 2), (float)rz + 2.0f);
+              pvpRespawnTeleportPending = true;
+            }
+            if (outNotice) std::snprintf(outNotice, noticeLen, "REY REAPARECIO EN CENTRO URBANO!");
+          }
+        }
+      } else if (line[0] == 'M' && line[1] == '|') {
+        // M|ended|winnerSlot|winnerColor|totalPlayers|winnerName
+        int ended = 0, wSlot = 0, wCol = 0, tot = 1;
+        char wName[16]{};
+        if (std::sscanf(line + 2, "%d|%d|%d|%d|%15[^\n]", &ended, &wSlot, &wCol, &tot, wName) >= 4) {
+          pvpTotalPlayers = std::max(1, tot);
+          bool wasEnded = pvpMatchEnded;
+          pvpMatchEnded = (ended != 0);
+          pvpWinnerSlot = (uint8_t)wSlot;
+          pvpWinnerColor = (uint8_t)(wCol % 6);
+          std::snprintf(pvpWinnerName, sizeof(pvpWinnerName), "%s", wName);
+          pvpYouWon = (pvpMatchEnded && pvpWinnerSlot == localSlot);
+          if (wasEnded && !pvpMatchEnded) {
+            resetPvpLocalState();
+            if (outNotice) std::snprintf(outNotice, noticeLen, "NUEVA REVANCHA INICIADA!");
+          }
+        }
       } else if (line[0] == 'P' && line[1] == '|') {
         // P|slot|platform|colorIdx|king|x|z|name
         int slot = 0, plat = 0, cIdx = 0, isK = 0;
@@ -856,8 +1313,25 @@ struct CrossplayNetManager {
           PeerMarker* pm = findOrAllocPeer((uint8_t)slot, (uint8_t)plat, pname);
           pm->colorIdx = (uint8_t)(cIdx % 6);
           pm->isKing = (isK != 0);
+          float md = std::hypot(px - pm->x, pz - pm->z);
+          if (md > 0.02f) {
+            pm->yaw = std::atan2(px - pm->x, pz - pm->z);
+            pm->walkPhase += md * 2.2f;
+          }
           pm->x = px;
           pm->z = pz;
+        }
+      } else if (line[0] == 'Q' && line[1] == '|') {
+        // Q|slot|hp|aliveState|respawnSec|mounted|swing
+        int slot = 0, hp = 100, aSt = 0, rSec = 0, mnt = 0, sw = 0;
+        if (std::sscanf(line + 2, "%d|%d|%d|%d|%d|%d", &slot, &hp, &aSt, &rSec, &mnt, &sw) >= 5) {
+          PeerMarker* pm = findOrAllocPeer((uint8_t)slot, PLAT_WEB, nullptr);
+          pm->hp = (uint8_t)std::clamp(hp, 0, 100);
+          pm->aliveState = (uint8_t)std::clamp(aSt, 0, 2);
+          pm->respawnSec = (uint8_t)std::clamp(rSec, 0, 255);
+          pm->mounted = (mnt != 0);
+          if (sw != 0 && pm->swingTimer <= 0.05f) pm->swingTimer = 0.28f;
+          if (pm->aliveState != 0) pm->isKing = false;
         }
       } else if (line[0] == 'W' && line[1] == '|') {
         // W|gx|gz|toolId|elev
@@ -874,7 +1348,7 @@ struct CrossplayNetManager {
         // O|gx|gz|toolId|rot|colorIdx
         int gx = 0, gz = 0, tid = 8, rot = 0, cIdx = 0;
         if (std::sscanf(line + 2, "%d|%d|%d|%d|%d", &gx, &gz, &tid, &rot, &cIdx) >= 5) {
-          world.applyToolAt(gx, gz, (ToolId)(tid % TOOL_COUNT), (uint8_t)(rot & 3), (uint8_t)(cIdx % 6), nullptr);
+          world.applyToolAt(gx, gz, (ToolId)(tid % TOOL_COUNT), (uint8_t)(rot & 3), (uint8_t)(cIdx % 6), nullptr, 0);
         }
       } else if (line[0] == 'E' && line[1] == '|') {
         // E|seq|kind|gx|gz|toolId|rot|colorIdx|elev
@@ -886,7 +1360,7 @@ struct CrossplayNetManager {
           if (kind == 'T') {
             ToolId tool = (ToolId)(tid % TOOL_COUNT);
             bool founded = false;
-            world.applyToolAt(gx, gz, tool, (uint8_t)(rot & 3), (uint8_t)(cIdx % 6), &founded);
+            world.applyToolAt(gx, gz, tool, (uint8_t)(rot & 3), (uint8_t)(cIdx % 6), &founded, 0);
             if (tool <= TOOL_ELEV_DOWN) changedTerrain = true;
             if (founded && outNotice && !world.cities.empty()) {
               std::snprintf(outNotice, noticeLen, "ALIADO FUNDO %s", world.cities.back().name);
@@ -901,9 +1375,7 @@ struct CrossplayNetManager {
           } else if (kind == 'D' || kind == 'R') {
             world.demolishAt(gx, gz);
           } else if (kind == 'C') {
-            for (int i = 0; i < WORLD_SIZE * WORLD_SIZE; ++i) world.objKind[i] = OBJ_NONE;
-            world.cities.clear();
-            world.villagers.clear();
+            world.clearPlacedObjects();
           }
         }
       }
@@ -916,12 +1388,16 @@ struct CrossplayNetManager {
 
   // Unified per-frame update across Vita, 3DS, and Wii U
   bool update(float dt, KingdomWorld& world, float localX, float localZ, uint8_t localColor, bool localKing,
-              bool& outWorldReset, char* outNotice, size_t noticeLen) {
+              bool& outWorldReset, char* outNotice, size_t noticeLen,
+              bool localMounted = false, float localYaw = 0.0f, bool localSwinging = false) {
     outWorldReset = false;
     bool changedTerrain = false;
 
     for (int i = 0; i < MAX_PEERS; ++i) {
       if (peers[i].active) {
+        if (peers[i].swingTimer > 0.0f) {
+          peers[i].swingTimer = std::max(0.0f, peers[i].swingTimer - dt);
+        }
         peers[i].idleTimer += dt;
         if (role != ROLE_OFFLINE && peers[i].idleTimer > 24.0f) {
           peers[i] = PeerMarker{};
@@ -931,6 +1407,8 @@ struct CrossplayNetManager {
 
     // -------------------- MODE 1: LAN MULTI-PEER HOST (port 19450) --------------------
     if (role == ROLE_HOST_LAN && listenSock >= 0) {
+      if (hostLocalHitCooldown > 0.0f) hostLocalHitCooldown = std::max(0.0f, hostLocalHitCooldown - dt);
+
       // Accept incoming PS Vita / 3DS / Wii U players
 #if defined(__vita__)
       SceNetSockaddrIn cliAddr{};
@@ -967,8 +1445,9 @@ struct CrossplayNetManager {
           CpxPacket helloPkt{};
           helloPkt.type = PKT_JOIN;
           helloPkt.platform = localPlatform;
-          helloPkt.slot = 0;
+          helloPkt.slot = localSlot;
           helloPkt.a = localColor % 6;
+          helloPkt.b = (localKing && pvpAliveState == 0) ? 1 : 0;
           helloPkt.gx = (int16_t)std::clamp((int)std::round(localX), 0, WORLD_SIZE - 1);
           helloPkt.gz = (int16_t)std::clamp((int)std::round(localZ), 0, WORLD_SIZE - 1);
           std::snprintf(helloPkt.name, sizeof(helloPkt.name), "%s", localName);
@@ -979,10 +1458,64 @@ struct CrossplayNetManager {
         }
       }
 
-      // Progressive world snapshot burst + RX per connected slot
+      // Host PvP 30s respawn timer + Town Center checks
+      if (world.gameMode == MODE_COMBAT && !pvpMatchEnded) {
+        if (pvpAliveState == 1) {
+          pvpRespawnSec = std::max(0.0f, pvpRespawnSec - dt);
+          if (pvpRespawnSec <= 0.0f) {
+            int rx = 192, rz = 192;
+            if (world.findFirstTownCenterFor(localSlot, localColor, true, rx, rz)) {
+              pvpAliveState = 0;
+              pvpHp = 100;
+              pvpRespawnX = (float)rx;
+              pvpRespawnZ = std::min((float)(WORLD_SIZE - 2), (float)rz + 2.0f);
+              pvpRespawnTeleportPending = true;
+              if (outNotice) std::snprintf(outNotice, noticeLen, "REY REAPARECIO EN CENTRO URBANO!");
+            } else {
+              pvpAliveState = 2;
+              pvpHp = 0;
+              pvpForceExitKing = true;
+            }
+          }
+          hostCheckMatchState(world, localColor, outNotice, noticeLen);
+        }
+      }
+
+      // Progressive world snapshot burst + RX + PvP tick per connected slot
       for (int i = 0; i < MAX_PEERS; ++i) {
         HostSlot& hs = hostSlots[i];
         if (hs.sock < 0) continue;
+
+        if (hs.hitCooldown > 0.0f) hs.hitCooldown = std::max(0.0f, hs.hitCooldown - dt);
+        if (world.gameMode == MODE_COMBAT && !pvpMatchEnded && hs.aliveState == 1) {
+          hs.respawnTimer = std::max(0.0f, hs.respawnTimer - dt);
+          uint8_t curS = (uint8_t)std::max(0, (int)std::ceil(hs.respawnTimer));
+          if (hs.respawnTimer <= 0.0f) {
+            int rx = 192, rz = 192;
+            if (world.findFirstTownCenterFor(hs.slotId, hs.colorIdx, true, rx, rz)) {
+              hs.aliveState = 0;
+              hs.hp = 100;
+              hs.isKing = true;
+              hs.x = (float)rx;
+              hs.z = std::min((float)(WORLD_SIZE - 2), (float)rz + 2.0f);
+              PeerMarker* pm = findOrAllocPeer(hs.slotId, hs.platform, hs.name);
+              pm->aliveState = 0;
+              pm->hp = 100;
+              pm->isKing = true;
+              pm->x = hs.x;
+              pm->z = hs.z;
+              pm->respawnSec = 0;
+              hostBroadcastPeerPvpCursor(hs);
+            } else {
+              hostCheckMatchState(world, localColor, outNotice, noticeLen);
+            }
+          } else if (curS != hs.prevSentSec) {
+            hs.prevSentSec = curS;
+            PeerMarker* pm = findOrAllocPeer(hs.slotId, hs.platform, hs.name);
+            pm->respawnSec = curS;
+            hostBroadcastPeerPvpCursor(hs);
+          }
+        }
 
         if (hs.syncActive) {
           int sentCount = 0;
@@ -993,6 +1526,7 @@ struct CrossplayNetManager {
               CpxPacket sp{};
               sp.type = PKT_SET_TILE_RAW;
               sp.platform = localPlatform;
+              sp.slot = world.objOwnerSlot[id];
               sp.a = world.objKind[id];
               sp.b = world.objRot[id];
               sp.c = world.objColor[id];
@@ -1024,6 +1558,7 @@ struct CrossplayNetManager {
             lp.type = PKT_PEER_LEFT;
             lp.slot = leftSlot;
             broadcastToAllHostPeers(lp, i);
+            hostCheckMatchState(world, localColor, outNotice, noticeLen);
             continue;
           }
         }
@@ -1038,11 +1573,15 @@ struct CrossplayNetManager {
           if (pkt.type == PKT_JOIN) {
             hs.platform = pkt.platform & 3;
             hs.colorIdx = pkt.a % 6;
+            hs.x = (float)pkt.gx;
+            hs.z = (float)pkt.gz;
+            hs.isKing = (pkt.b != 0);
             std::snprintf(hs.name, sizeof(hs.name), "%s", pkt.name[0] ? pkt.name : platformTag(hs.platform));
             PeerMarker* pm = findOrAllocPeer(hs.slotId, hs.platform, hs.name);
             pm->colorIdx = hs.colorIdx;
-            pm->x = (float)pkt.gx;
-            pm->z = (float)pkt.gz;
+            pm->x = hs.x;
+            pm->z = hs.z;
+            pm->isKing = hs.isKing;
             if (!hs.greeted) {
               hs.greeted = true;
               if (outNotice) std::snprintf(outNotice, noticeLen, "ALIADO [%s] EN LINEA", platformTag(hs.platform));
@@ -1050,25 +1589,71 @@ struct CrossplayNetManager {
             pkt.slot = hs.slotId;
             broadcastToAllHostPeers(pkt, i);
           } else if (pkt.type == PKT_TOOL) {
+            if (hs.aliveState != 0 || pvpMatchEnded) continue;
             ToolId tid = (ToolId)(pkt.a % TOOL_COUNT);
             bool founded = false;
-            world.applyToolAt(pkt.gx, pkt.gz, tid, pkt.b & 3, pkt.c % 6, &founded);
+            world.applyToolAt(pkt.gx, pkt.gz, tid, pkt.b & 3, pkt.c % 6, &founded, hs.slotId);
             if (tid <= TOOL_ELEV_DOWN) changedTerrain = true;
             if (founded && outNotice && !world.cities.empty()) {
               std::snprintf(outNotice, noticeLen, "ALIADO [%s] FUNDO %s", platformTag(hs.platform), world.cities.back().name);
             }
-            broadcastToAllHostPeers(pkt, i);
-          } else if (pkt.type == PKT_DEMOLISH) {
-            world.demolishAt(pkt.gx, pkt.gz);
-            broadcastToAllHostPeers(pkt, i);
-          } else if (pkt.type == PKT_CURSOR) {
-            PeerMarker* pm = findOrAllocPeer(hs.slotId, pkt.platform, pkt.name[0] ? pkt.name : hs.name);
-            pm->colorIdx = pkt.a % 6;
-            pm->isKing = (pkt.b != 0);
-            pm->x = (float)pkt.gx / 16.0f;
-            pm->z = (float)pkt.gz / 16.0f;
             pkt.slot = hs.slotId;
             broadcastToAllHostPeers(pkt, i);
+          } else if (pkt.type == PKT_DEMOLISH) {
+            if (hs.aliveState != 0 || pvpMatchEnded) continue;
+            world.demolishAt(pkt.gx, pkt.gz);
+            broadcastToAllHostPeers(pkt, i);
+            hostCheckMatchState(world, localColor, outNotice, noticeLen);
+          } else if (pkt.type == PKT_CURSOR) {
+            PeerMarker* pm = findOrAllocPeer(hs.slotId, pkt.platform, pkt.name[0] ? pkt.name : hs.name);
+            hs.colorIdx = pkt.a % 6;
+            hs.isKing = (pkt.b != 0) && (hs.aliveState == 0);
+            float nx = (float)pkt.gx / 16.0f;
+            float nz = (float)pkt.gz / 16.0f;
+            float md = std::hypot(nx - hs.x, nz - hs.z);
+            if (md > 0.02f) {
+              pm->yaw = std::atan2(nx - hs.x, nz - hs.z);
+              pm->walkPhase += md * 2.2f;
+            }
+            hs.x = nx;
+            hs.z = nz;
+            pm->colorIdx = hs.colorIdx;
+            pm->isKing = hs.isKing;
+            pm->mounted = (pkt.c & 8) != 0;
+            if ((pkt.c & 4) != 0 && pm->swingTimer <= 0.05f) pm->swingTimer = 0.28f;
+            pm->x = nx;
+            pm->z = nz;
+            pm->hp = hs.hp;
+            pm->aliveState = hs.aliveState;
+            pm->respawnSec = (uint8_t)std::max(0, (int)std::ceil(hs.respawnTimer));
+            pkt.slot = hs.slotId;
+            pkt.b = hs.isKing ? 1 : 0;
+            pkt.c = (uint8_t)((hs.aliveState & 3) | (pkt.c & 12));
+            pkt.hq = (int16_t)hs.hp;
+            pkt.extra = pm->respawnSec;
+            broadcastToAllHostPeers(pkt, i);
+          } else if (pkt.type == PKT_PVP_HIT) {
+            if (pkt.extra == 999) {
+              if (hs.aliveState == 0 && world.gameMode == MODE_COMBAT && !pvpMatchEnded) {
+                hs.hp = 0;
+                hs.aliveState = 1;
+                hs.respawnTimer = 30.0f;
+                hs.isKing = false;
+                PeerMarker* pm = findOrAllocPeer(hs.slotId, hs.platform, hs.name);
+                pm->hp = 0;
+                pm->aliveState = 1;
+                pm->isKing = false;
+                pm->respawnSec = 30;
+                hostBroadcastPeerPvpCursor(hs);
+                hostCheckMatchState(world, localColor, outNotice, noticeLen);
+              }
+            } else {
+              hostProcessPvpHit(world, localColor, localX, localZ, localKing,
+                                hs.slotId, hs.name, hs.platform, hs.colorIdx,
+                                pkt.a, pkt.b, outNotice, noticeLen);
+            }
+          } else if (pkt.type == PKT_MATCH_END && pkt.c == 0) {
+            hostTriggerRematch(world, localColor);
           }
         }
         if (off > 0) {
@@ -1126,11 +1711,14 @@ struct CrossplayNetManager {
           off += PKT_BYTES;
 
           if (pkt.type == PKT_JOIN) {
+            if (pkt.slot != 0 && pkt.slot == localSlot) continue;
             PeerMarker* pm = findOrAllocPeer(pkt.slot, pkt.platform, pkt.name);
             pm->colorIdx = pkt.a % 6;
             pm->x = (float)pkt.gx;
             pm->z = (float)pkt.gz;
+            pm->isKing = (pkt.b != 0);
           } else if (pkt.type == PKT_WORLD_INIT) {
+            if (pkt.slot != 0) localSlot = pkt.slot;
             if (pkt.seed != 0 && pkt.seed != world.seed) {
               world.generateNaturalWorld(pkt.seed);
               outWorldReset = true;
@@ -1140,7 +1728,7 @@ struct CrossplayNetManager {
           } else if (pkt.type == PKT_TOOL) {
             ToolId tid = (ToolId)(pkt.a % TOOL_COUNT);
             bool founded = false;
-            world.applyToolAt(pkt.gx, pkt.gz, tid, pkt.b & 3, pkt.c % 6, &founded);
+            world.applyToolAt(pkt.gx, pkt.gz, tid, pkt.b & 3, pkt.c % 6, &founded, pkt.slot);
             if (tid <= TOOL_ELEV_DOWN) changedTerrain = true;
             if (founded && outNotice && !world.cities.empty()) {
               std::snprintf(outNotice, noticeLen, "ALIADO FUNDO %s", world.cities.back().name);
@@ -1148,30 +1736,81 @@ struct CrossplayNetManager {
           } else if (pkt.type == PKT_DEMOLISH) {
             world.demolishAt(pkt.gx, pkt.gz);
           } else if (pkt.type == PKT_CURSOR) {
+            uint8_t aSt = (uint8_t)(pkt.c & 3);
+            uint8_t newHp = (aSt == 0 && pkt.hq <= 0) ? 100 : (uint8_t)std::clamp((int)pkt.hq, 0, 100);
+            if (pkt.slot != 0 && pkt.slot == localSlot) {
+              uint8_t prevSt = pvpAliveState;
+              pvpHp = newHp;
+              pvpAliveState = aSt;
+              pvpRespawnSec = (float)pkt.extra;
+              if (prevSt == 0 && aSt != 0) {
+                pvpForceExitKing = true;
+                if (outNotice) {
+                  std::snprintf(outNotice, noticeLen, aSt == 2 ? "SIN CENTROS URBANOS - ESPECTADOR" : "CAISTE! 30S PARA REAPARECER");
+                }
+              } else if (prevSt == 1 && aSt == 0) {
+                pvpRespawnX = (float)pkt.gx / 16.0f;
+                pvpRespawnZ = (float)pkt.gz / 16.0f;
+                pvpRespawnTeleportPending = true;
+                if (outNotice) std::snprintf(outNotice, noticeLen, "REY REAPARECIO EN CENTRO URBANO!");
+              }
+              continue;
+            }
             PeerMarker* pm = findOrAllocPeer(pkt.slot, pkt.platform, pkt.name);
             pm->colorIdx = pkt.a % 6;
-            pm->isKing = (pkt.b != 0);
-            pm->x = (float)pkt.gx / 16.0f;
-            pm->z = (float)pkt.gz / 16.0f;
+            pm->aliveState = aSt;
+            pm->isKing = (pkt.b != 0) && (aSt == 0);
+            pm->mounted = (pkt.c & 8) != 0;
+            if ((pkt.c & 4) != 0 && pm->swingTimer <= 0.05f) pm->swingTimer = 0.28f;
+            pm->hp = newHp;
+            pm->respawnSec = (uint8_t)std::min(255, (int)pkt.extra);
+            float nx = (float)pkt.gx / 16.0f;
+            float nz = (float)pkt.gz / 16.0f;
+            float md = std::hypot(nx - pm->x, nz - pm->z);
+            if (md > 0.02f) {
+              pm->yaw = std::atan2(nx - pm->x, nz - pm->z);
+              pm->walkPhase += md * 2.2f;
+            }
+            pm->x = nx;
+            pm->z = nz;
+          } else if (pkt.type == PKT_PVP_HIT) {
+            if (pkt.a == localSlot) {
+              pvpHp = std::clamp((int)pkt.hq, 0, 100);
+              if (outNotice) std::snprintf(outNotice, noticeLen, "%s TE GOLPEO (-%u HP)", pkt.name, (unsigned)pkt.b);
+            } else {
+              PeerMarker* pm = findOrAllocPeer(pkt.a, pkt.platform, nullptr);
+              pm->hp = (uint8_t)std::clamp((int)pkt.hq, 0, 100);
+            }
+          } else if (pkt.type == PKT_MATCH_END) {
+            if (pkt.c == 1) {
+              pvpMatchEnded = true;
+              pvpWinnerSlot = pkt.a;
+              pvpWinnerColor = pkt.b % 6;
+              pvpTotalPlayers = std::max(2, (int)pkt.extra);
+              std::snprintf(pvpWinnerName, sizeof(pvpWinnerName), "%s", pkt.name);
+              pvpYouWon = (pkt.a == localSlot);
+            } else {
+              resetPvpLocalState();
+              int rx = 192, rz = 192;
+              if (world.findFirstTownCenterFor(localSlot, localColor, true, rx, rz)) {
+                pvpRespawnX = (float)rx;
+                pvpRespawnZ = std::min((float)(WORLD_SIZE - 2), (float)rz + 2.0f);
+                pvpRespawnTeleportPending = true;
+              }
+              if (outNotice) std::snprintf(outNotice, noticeLen, "NUEVA REVANCHA INICIADA!");
+            }
           } else if (pkt.type == PKT_SET_TILE_RAW) {
             if (world.inBounds(pkt.gx, pkt.gz)) {
               int id = KingdomWorld::idx(pkt.gx, pkt.gz);
               world.tileType[id] = (uint8_t)std::clamp((int)pkt.extra, 0, (int)TILE_WATER);
               world.heightQ[id] = pkt.hq;
               if (pkt.a != OBJ_NONE && pkt.a < OBJ_WILD_PINE) {
-                world.objKind[id] = pkt.a;
-                world.objRot[id] = pkt.b & 3;
-                world.objColor[id] = pkt.c % 6;
-                if (pkt.a == OBJ_HOUSE_A || pkt.a == OBJ_HOUSE_B) {
-                  world.spawnVillagersForHouse(pkt.gx, pkt.gz, pkt.c % 6);
-                }
+                world.setPlacedObjectRaw(pkt.gx, pkt.gz, (ObjKind)pkt.a, pkt.b & 3, pkt.c % 6, pkt.slot);
               }
               changedTerrain = true;
             }
           } else if (pkt.type == PKT_CLEAR) {
-            for (int i = 0; i < WORLD_SIZE * WORLD_SIZE; ++i) world.objKind[i] = OBJ_NONE;
-            world.cities.clear();
-            world.villagers.clear();
+            world.clearPlacedObjects();
           } else if (pkt.type == PKT_PEER_LEFT) {
             removePeerBySlot(pkt.slot);
           }
@@ -1192,18 +1831,18 @@ struct CrossplayNetManager {
         if (!httpJoined) {
           if (httpPollCooldown <= 0.0f) {
             httpPollCooldown = 0.8f;
-            beginHttpRequest(OP_JOIN, world, localX, localZ, localColor, localKing);
+            beginHttpRequest(OP_JOIN, world, localX, localZ, localColor, localKing, localMounted, localYaw, localSwinging);
           }
         } else if (pendingActionCount > 0 || httpCursorAccum >= 0.35f) {
           httpCursorAccum = 0.0f;
-          beginHttpRequest(OP_PUSH, world, localX, localZ, localColor, localKing);
+          beginHttpRequest(OP_PUSH, world, localX, localZ, localColor, localKing, localMounted, localYaw, localSwinging);
         } else if (httpPollCooldown <= 0.0f) {
           httpPollCooldown = 0.25f;
-          beginHttpRequest(OP_POLL, world, localX, localZ, localColor, localKing);
+          beginHttpRequest(OP_POLL, world, localX, localZ, localColor, localKing, localMounted, localYaw, localSwinging);
         }
       } else if (httpPhase == HTTP_CONNECTING) {
         httpOpTimer += dt;
-        if (sendHttpPayload(httpOp, world, localX, localZ, localColor, localKing)) {
+        if (sendHttpPayload(httpOp, world, localX, localZ, localColor, localKing, localMounted, localYaw, localSwinging)) {
           httpPhase = HTTP_WAIT_RESP;
         } else if (httpOpTimer > 3.5f) {
           sockClose(httpSock);
@@ -1227,13 +1866,13 @@ struct CrossplayNetManager {
             httpRxLen += n;
           } else if (n == 0 || httpOpTimer > 2.0f) {
             if (httpRxLen > 0) {
-              if (parseHttpResponse(world, outNotice, noticeLen)) changedTerrain = true;
+              if (parseHttpResponse(world, localColor, outNotice, noticeLen)) changedTerrain = true;
             }
             sockClose(httpSock);
             httpPhase = HTTP_IDLE;
           }
         } else {
-          if (httpRxLen > 0 && parseHttpResponse(world, outNotice, noticeLen)) changedTerrain = true;
+          if (httpRxLen > 0 && parseHttpResponse(world, localColor, outNotice, noticeLen)) changedTerrain = true;
           sockClose(httpSock);
           httpPhase = HTTP_IDLE;
         }
@@ -1245,43 +1884,112 @@ struct CrossplayNetManager {
       cursorSendTimer += dt;
       if (cursorSendTimer >= 0.10f) {
         cursorSendTimer = 0.0f;
-        sendCursor(localX, localZ, localColor, localKing);
+        sendCursor(localX, localZ, localColor, localKing, localMounted, localSwinging);
       }
     }
 
-    // -------------------- MODE 4: SOLO AI COMPANION BOT --------------------
-    if (aiBotEnabled && role == ROLE_OFFLINE) {
-      PeerMarker& bot = peers[0];
+    // -------------------- MODE 4: AI KINGDOM BOT (ALLY OR RIVAL EMPIRE) --------------------
+    if (aiBotEnabled) {
+      bool isRival = aiRivalMode && (world.gameMode == MODE_COMBAT);
+      uint8_t botColor = (uint8_t)(isRival ? ((localColor + 1) % 6) : ((localColor + 2) % 6));
+      PeerMarker& bot = peers[MAX_PEERS - 1];
       bot.active = true;
       bot.platform = PLAT_VITA;
-      bot.colorIdx = (uint8_t)((localColor + 2) % 6);
-      std::snprintf(bot.name, sizeof(bot.name), "BOT ALIADO");
+      bot.colorIdx = botColor;
+      std::snprintf(bot.name, sizeof(bot.name), "%s", isRival ? "IA RIVAL" : "BOT ALIADO");
+
       float dx = aiGoalX - bot.x;
       float dz = aiGoalZ - bot.z;
       float d = std::hypot(dx, dz);
       if (d > 0.15f) {
-        float sp = std::min(d, 3.2f * dt);
+        float sp = std::min(d, 4.5f * dt);
         bot.x += (dx / d) * sp;
         bot.z += (dz / d) * sp;
       }
+
       aiTimer -= dt;
       if (aiTimer <= 0.0f) {
-        aiTimer = 2.4f;
+        aiTimer = isRival ? 2.6f : 2.2f;
         aiRng = aiRng * 1664525U + 1013904223U;
-        int gx = std::clamp((int)std::round(aiGoalX), 4, WORLD_SIZE - 5);
-        int gz = std::clamp((int)std::round(aiGoalZ), 4, WORLD_SIZE - 5);
-        static const ToolId kBotTools[6] = {
-          TOOL_HOUSE_A, TOOL_HOUSE_B, TOOL_TOWER, TOOL_BANNER, TOOL_OAK, TOOL_MARKET
-        };
-        if (world.objKind[KingdomWorld::idx(gx, gz)] == OBJ_NONE &&
-            world.tileType[KingdomWorld::idx(gx, gz)] != TILE_WATER) {
-          ToolId bt = kBotTools[(aiRng >> 8) % 6];
-          world.applyToolAt(gx, gz, bt, (uint8_t)((aiRng >> 4) & 3), bot.colorIdx, nullptr);
+
+        if (isRival) {
+          // Verify if Rival AI still has its founded Town Center
+          bool hasRivalCity = false;
+          int milCount = 0;
+          if (aiCityGx >= 0 && world.inBounds(aiCityGx, aiCityGz)) {
+            int cid = KingdomWorld::idx(aiCityGx, aiCityGz);
+            if (world.objKind[cid] == OBJ_TOWN_CENTER && world.objColor[cid] == botColor) {
+              hasRivalCity = true;
+            }
+          }
+          for (const auto& s : world.structures) {
+            if (s.colorIdx == botColor && isMilitarySpawnerKind((ObjKind)s.kind)) ++milCount;
+          }
+
+          if (!hasRivalCity) {
+            // Step 1: Pick clear dry land 17-25 tiles away from player and found Rival City!
+            for (int tries = 0; tries < 16; ++tries) {
+              aiRng = aiRng * 1664525U + 1013904223U;
+              float ang = ((aiRng & 0xFFFFU) / 65535.0f) * 6.2831853f;
+              float rad = 18.0f + (((aiRng >> 16) & 0xFFU) / 255.0f) * 7.0f;
+              int cgx = std::clamp((int)std::round(localX + std::cos(ang) * rad), 8, WORLD_SIZE - 9);
+              int cgz = std::clamp((int)std::round(localZ + std::sin(ang) * rad), 8, WORLD_SIZE - 9);
+              int cid = KingdomWorld::idx(cgx, cgz);
+              if (world.tileType[cid] != TILE_WATER && world.objKind[cid] == OBJ_NONE) {
+                aiCityGx = cgx;
+                aiCityGz = cgz;
+                aiGoalX = (float)cgx;
+                aiGoalZ = (float)cgz;
+                world.applyToolAt(cgx, cgz, TOOL_TOWN_CENTER, 0, botColor, nullptr);
+                sendTool(cgx, cgz, TOOL_TOWN_CENTER, 0, botColor);
+                if (outNotice) std::snprintf(outNotice, noticeLen, "IA RIVAL FUNDO UNA CIUDAD!");
+                break;
+              }
+            }
+          } else {
+            // Step 2: Build houses & military buildings (CUARTEL / GALERIA TIRO) around Rival City
+            static const ToolId kRivalNeedMil[4] = {TOOL_BARRACKS, TOOL_ARCHERY, TOOL_BARRACKS, TOOL_TOWER};
+            static const ToolId kRivalExpand[6] = {TOOL_HOUSE_A, TOOL_BARRACKS, TOOL_HOUSE_B, TOOL_ARCHERY, TOOL_TOWER, TOOL_WALL};
+            ToolId chosen = (milCount < 2) ? kRivalNeedMil[aiStep % 4] : kRivalExpand[aiStep % 6];
+            ++aiStep;
+
+            for (int tries = 0; tries < 10; ++tries) {
+              aiRng = aiRng * 1664525U + 1013904223U;
+              int ox = ((int)(aiRng % 9)) - 4;
+              int oz = ((int)((aiRng >> 8) % 9)) - 4;
+              if (std::abs(ox) <= 1 && std::abs(oz) <= 1) continue;
+              int gx = std::clamp(aiCityGx + ox, 4, WORLD_SIZE - 5);
+              int gz = std::clamp(aiCityGz + oz, 4, WORLD_SIZE - 5);
+              int id = KingdomWorld::idx(gx, gz);
+              if (world.tileType[id] != TILE_WATER && (world.objKind[id] == OBJ_NONE || world.objKind[id] >= OBJ_WILD_PINE)) {
+                uint8_t rot = (uint8_t)((aiRng >> 4) & 3);
+                aiGoalX = (float)gx;
+                aiGoalZ = (float)gz;
+                world.applyToolAt(gx, gz, chosen, rot, botColor, nullptr);
+                sendTool(gx, gz, chosen, rot, botColor);
+                if (outNotice && (chosen == TOOL_BARRACKS || chosen == TOOL_ARCHERY)) {
+                  std::snprintf(outNotice, noticeLen, "IA RIVAL CONSTRUYO %s!", kTools[chosen].name);
+                }
+                break;
+              }
+            }
+          }
+        } else {
+          int gx = std::clamp((int)std::round(aiGoalX), 4, WORLD_SIZE - 5);
+          int gz = std::clamp((int)std::round(aiGoalZ), 4, WORLD_SIZE - 5);
+          static const ToolId kBotTools[6] = {
+            TOOL_HOUSE_A, TOOL_HOUSE_B, TOOL_TOWER, TOOL_BANNER, TOOL_OAK, TOOL_MARKET
+          };
+          if (world.objKind[KingdomWorld::idx(gx, gz)] == OBJ_NONE &&
+              world.tileType[KingdomWorld::idx(gx, gz)] != TILE_WATER) {
+            ToolId bt = kBotTools[(aiRng >> 8) % 6];
+            world.applyToolAt(gx, gz, bt, (uint8_t)((aiRng >> 4) & 3), botColor, nullptr);
+          }
+          int ox = ((int)((aiRng >> 16) % 13)) - 6;
+          int oz = ((int)((aiRng >> 22) % 13)) - 6;
+          aiGoalX = std::clamp(localX + (float)ox, 6.0f, (float)(WORLD_SIZE - 7));
+          aiGoalZ = std::clamp(localZ + (float)oz, 6.0f, (float)(WORLD_SIZE - 7));
         }
-        int ox = ((int)((aiRng >> 16) % 13)) - 6;
-        int oz = ((int)((aiRng >> 22) % 13)) - 6;
-        aiGoalX = std::clamp(localX + (float)ox, 6.0f, (float)(WORLD_SIZE - 7));
-        aiGoalZ = std::clamp(localZ + (float)oz, 6.0f, (float)(WORLD_SIZE - 7));
       }
     }
 

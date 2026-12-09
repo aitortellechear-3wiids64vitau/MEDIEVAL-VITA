@@ -44,6 +44,8 @@ const TOOL_TO_ITEM: string[] = [
   'rocks',         // 24
   'orchard',       // 25
   'banner',        // 26
+  'barracks',      // 27
+  'archery',       // 28
 ];
 
 const ITEM_TO_TOOL = new Map<string, number>(TOOL_TO_ITEM.map((id, idx) => [id, idx]));
@@ -79,7 +81,10 @@ function colorToIdx(c: unknown): number {
   if (typeof c === 'number' && Number.isFinite(c)) {
     return ((Math.floor(c) % 6) + 6) % 6;
   }
-  const s = String(c || '').toLowerCase();
+  const s = String(c || '').trim().toLowerCase();
+  if (/^-?\d+$/.test(s)) {
+    return ((parseInt(s, 10) % 6) + 6) % 6;
+  }
   const idx = PLAYER_COLORS.indexOf(s);
   return idx >= 0 ? idx : 0;
 }
@@ -126,8 +131,16 @@ interface RoomPlayer {
   colorIdx: number;
   color: string;
   king: boolean;
+  mounted: boolean;
+  yaw: number;
   x: number;
   z: number;
+  hp: number;
+  aliveState: 0 | 1 | 2; // 0=alive, 1=respawning (30s), 2=spectator/eliminated
+  respawnDeadlineMs: number;
+  respawnSec: number;
+  swingUntilMs: number;
+  lastHitAt: number;
   lastSeen: number;
 }
 
@@ -180,9 +193,19 @@ interface WsPeer {
   roomCode: string;
 }
 
+interface RoomMatchState {
+  ended: boolean;
+  winnerId: string;
+  winnerSlot: number;
+  winnerName: string;
+  winnerColorIdx: number;
+  totalPlayers: number;
+}
+
 interface RoomState {
   code: string;
   seed: number;
+  gameMode: 'peaceful' | 'combat';
   seq: number;
   nextSlot: number;
   players: Map<string, RoomPlayer>;
@@ -193,6 +216,7 @@ interface RoomState {
   events: RoomEvent[];
   wsClients: Set<WsPeer>;
   tcpClients: Set<TcpPeer>;
+  matchState: RoomMatchState;
   updatedAt: number;
 }
 
@@ -219,6 +243,7 @@ function getOrCreateRoom(codeRaw: unknown): RoomState {
   room = {
     code,
     seed: 4219,
+    gameMode: 'peaceful',
     seq: 1,
     nextSlot: 1,
     players: new Map(),
@@ -229,6 +254,14 @@ function getOrCreateRoom(codeRaw: unknown): RoomState {
     events: [],
     wsClients: new Set(),
     tcpClients: new Set(),
+    matchState: {
+      ended: false,
+      winnerId: '',
+      winnerSlot: 0,
+      winnerName: '',
+      winnerColorIdx: 0,
+      totalPlayers: 0,
+    },
     updatedAt: Date.now(),
   };
   rooms.set(code, room);
@@ -277,8 +310,16 @@ function upsertPlayer(
       colorIdx,
       color: PLAYER_COLORS[colorIdx],
       king: Boolean(king),
+      mounted: false,
+      yaw: 0,
       x: x !== undefined ? clampCoord(x) : 192,
       z: z !== undefined ? clampCoord(z) : 192,
+      hp: 100,
+      aliveState: 0,
+      respawnDeadlineMs: 0,
+      respawnSec: 0,
+      swingUntilMs: 0,
+      lastHitAt: 0,
       lastSeen: Date.now(),
     };
     room.players.set(id, existing);
@@ -291,7 +332,7 @@ function upsertPlayer(
     }
     if (x !== undefined) existing.x = clampCoord(x);
     if (z !== undefined) existing.z = clampCoord(z);
-    if (king !== undefined) existing.king = Boolean(king);
+    if (king !== undefined && existing.aliveState === 0) existing.king = Boolean(king);
     existing.lastSeen = Date.now();
   }
   room.updatedAt = Date.now();
@@ -320,6 +361,8 @@ const PKT_CURSOR = 5;
 const PKT_SET_TILE_RAW = 6;
 const PKT_CLEAR = 7;
 const PKT_PEER_LEFT = 8;
+const PKT_PVP_HIT = 9;
+const PKT_MATCH_END = 10;
 
 function encodeCpxPacket(opts: {
   type: number;
@@ -623,6 +666,217 @@ function applyDemolishMutation(
     }),
     skipTcpExclude ? sender.id : undefined
   );
+  checkRoomPvpState(room);
+}
+
+function getPlayerTownCenters(room: RoomState, player: RoomPlayer): StoredObject[] {
+  const owned: StoredObject[] = [];
+  for (const o of room.objects.values()) {
+    if (o.itemType !== 'town_center') continue;
+    if (o.ownerId === player.id || (!o.ownerId && o.colorIdx === player.colorIdx)) {
+      owned.push(o);
+    }
+  }
+  return owned;
+}
+
+function broadcastPlayerPvpState(room: RoomState, p: RoomPlayer, extra: Record<string, unknown> = {}) {
+  broadcastWs(room, {
+    type: 'pvp_player_state',
+    playerId: p.id,
+    slot: p.slot,
+    hp: p.hp,
+    aliveState: p.aliveState,
+    respawnSec: p.respawnSec,
+    x: p.x,
+    z: p.z,
+    king: p.king,
+    ...extra,
+  });
+  broadcastCursor(room, p, false, false);
+}
+
+function checkRoomPvpState(room: RoomState) {
+  if (room.gameMode !== 'combat' || room.matchState.ended) return;
+  const now = Date.now();
+
+  for (const p of room.players.values()) {
+    if (p.aliveState === 1) {
+      const tcs = getPlayerTownCenters(room, p);
+      const rem = Math.max(0, Math.ceil((p.respawnDeadlineMs - now) / 1000));
+      const secChanged = rem !== p.respawnSec;
+      p.respawnSec = rem;
+
+      if (tcs.length === 0) {
+        // Eliminated! No Town Centers left to respawn
+        p.aliveState = 2;
+        p.hp = 0;
+        p.king = false;
+        p.respawnSec = 0;
+        broadcastPlayerPvpState(room, p, {
+          reason: 'eliminated_no_town_center',
+          totalPlayers: room.players.size,
+        });
+      } else if (now >= p.respawnDeadlineMs) {
+        // 30s elapsed and player still owns at least 1 Town Center -> Respawn!
+        const spawnTc = tcs[0];
+        p.aliveState = 0;
+        p.hp = 100;
+        p.respawnSec = 0;
+        p.x = spawnTc.gx;
+        p.z = Math.min(GRID_SIZE - 2, spawnTc.gz + 2);
+        p.king = true;
+        broadcastPlayerPvpState(room, p, { reason: 'respawn' });
+      } else if (secChanged) {
+        broadcastWs(room, {
+          type: 'pvp_player_state',
+          playerId: p.id,
+          slot: p.slot,
+          hp: p.hp,
+          aliveState: p.aliveState,
+          respawnSec: p.respawnSec,
+          tcCount: tcs.length,
+        });
+      }
+    }
+  }
+
+  // Evaluate victory / end of match when at least 2 real players are in room
+  const allPlayers = Array.from(room.players.values());
+  if (allPlayers.length >= 2) {
+    const eliminated = allPlayers.filter((p) => p.aliveState === 2);
+    const survivors = allPlayers.filter((p) => p.aliveState !== 2);
+    if (eliminated.length >= 1 && survivors.length === 1) {
+      const win = survivors[0];
+      room.matchState = {
+        ended: true,
+        winnerId: win.id,
+        winnerSlot: win.slot,
+        winnerName: win.name,
+        winnerColorIdx: win.colorIdx,
+        totalPlayers: allPlayers.length,
+      };
+      broadcastWs(room, {
+        type: 'match_end',
+        winnerId: win.id,
+        winnerSlot: win.slot,
+        winnerName: win.name,
+        winnerColor: win.color,
+        winnerColorIdx: win.colorIdx,
+        totalPlayers: allPlayers.length,
+      });
+      broadcastTcp(
+        room,
+        encodeCpxPacket({
+          type: PKT_MATCH_END,
+          platform: win.platform,
+          slot: win.slot,
+          a: win.slot,
+          b: win.colorIdx,
+          c: 1,
+          extra: allPlayers.length,
+          name: win.name,
+          roomCode: room.code,
+        })
+      );
+    }
+  }
+}
+
+function triggerPlayerDeath(room: RoomState, target: RoomPlayer, killerName?: string) {
+  const now = Date.now();
+  target.hp = 0;
+  target.king = false;
+  target.aliveState = 1;
+  target.respawnDeadlineMs = now + 30000;
+  target.respawnSec = 30;
+  const tcCount = getPlayerTownCenters(room, target).length;
+  broadcastPlayerPvpState(room, target, {
+    reason: 'killed',
+    killerName: killerName || 'Rival',
+    tcCount,
+    totalPlayers: room.players.size,
+  });
+  checkRoomPvpState(room);
+}
+
+function handlePvpHit(
+  room: RoomState,
+  attacker: RoomPlayer,
+  target: RoomPlayer,
+  dmgRaw: unknown
+) {
+  if (room.gameMode !== 'combat' || room.matchState.ended) return;
+  if (room.players.size < 2) return;
+  if (attacker.id === target.id) return;
+  if (attacker.aliveState !== 0 || !attacker.king) return;
+  if (target.aliveState !== 0 || !target.king) return;
+
+  const now = Date.now();
+  if (now - target.lastHitAt < 280) return;
+
+  const dist = Math.hypot(target.x - attacker.x, target.z - attacker.z);
+  if (dist > 6.0) return;
+
+  const dmg = Math.max(10, Math.min(50, Math.floor(Number(dmgRaw) || 25)));
+  target.lastHitAt = now;
+  target.hp = Math.max(0, target.hp - dmg);
+  attacker.swingUntilMs = now + 280;
+
+  broadcastWs(room, {
+    type: 'pvp_hit',
+    attackerId: attacker.id,
+    attackerSlot: attacker.slot,
+    attackerName: attacker.name,
+    targetId: target.id,
+    targetSlot: target.slot,
+    dmg,
+    targetHp: target.hp,
+  });
+  broadcastTcp(
+    room,
+    encodeCpxPacket({
+      type: PKT_PVP_HIT,
+      platform: attacker.platform,
+      slot: attacker.slot,
+      a: target.slot,
+      b: dmg,
+      c: attacker.colorIdx,
+      hq: target.hp,
+      name: attacker.name,
+    })
+  );
+
+  if (target.hp <= 0) {
+    triggerPlayerDeath(room, target, attacker.name);
+  } else {
+    broadcastCursor(room, target, false, false);
+  }
+}
+
+function resetRoomMatch(room: RoomState) {
+  room.matchState = {
+    ended: false,
+    winnerId: '',
+    winnerSlot: 0,
+    winnerName: '',
+    winnerColorIdx: 0,
+    totalPlayers: room.players.size,
+  };
+  for (const p of room.players.values()) {
+    p.hp = 100;
+    p.aliveState = 0;
+    p.respawnDeadlineMs = 0;
+    p.respawnSec = 0;
+    p.lastHitAt = 0;
+    const tcs = getPlayerTownCenters(room, p);
+    if (tcs.length > 0) {
+      p.x = tcs[0].gx;
+      p.z = Math.min(GRID_SIZE - 2, tcs[0].gz + 2);
+    }
+  }
+  broadcastWs(room, { type: 'match_rematch', players: serializePlayersList(room) });
+  broadcastTcp(room, encodeCpxPacket({ type: PKT_MATCH_END, c: 0, roomCode: room.code }));
 }
 
 function applyClearMutation(room: RoomState, sender: RoomPlayer, skipTcpExclude?: boolean, skipWsExclude?: boolean) {
@@ -645,16 +899,26 @@ function applyClearMutation(room: RoomState, sender: RoomPlayer, skipTcpExclude?
 }
 
 function broadcastCursor(room: RoomState, player: RoomPlayer, skipTcpExclude?: boolean, skipWsExclude?: boolean) {
+  const now = Date.now();
+  const swinging = player.swingUntilMs > now;
+  const stateFlags = (player.aliveState & 3) | (swinging ? 4 : 0) | (player.mounted ? 8 : 0);
   broadcastWs(
     room,
     {
       type: 'cursor_move',
       senderId: player.id,
+      slot: player.slot,
       name: player.name,
       platform: PLAT_LABELS[player.platform] || 'WEB',
       color: player.color,
       colorIdx: player.colorIdx,
       king: player.king,
+      mounted: player.mounted,
+      yaw: player.yaw,
+      hp: player.hp,
+      aliveState: player.aliveState,
+      respawnSec: player.respawnSec,
+      swinging,
       gx: Math.round(player.x),
       gz: Math.round(player.z),
       x: player.x,
@@ -670,8 +934,11 @@ function broadcastCursor(room: RoomState, player: RoomPlayer, skipTcpExclude?: b
       slot: player.slot,
       a: player.colorIdx,
       b: player.king ? 1 : 0,
+      c: stateFlags,
       gx: Math.round(player.x * 16),
       gz: Math.round(player.z * 16),
+      hq: player.hp,
+      extra: player.respawnSec,
       name: player.name,
     }),
     skipTcpExclude ? player.id : undefined
@@ -680,8 +947,9 @@ function broadcastCursor(room: RoomState, player: RoomPlayer, skipTcpExclude?: b
 
 function buildWorldSnapshotForWs(room: RoomState) {
   return {
-    version: 4,
+    version: 5,
     seed: room.seed,
+    gameMode: room.gameMode,
     buildings: Array.from(room.objects.values()).map((o) => ({
       uid: o.uid,
       type: o.itemType,
@@ -712,6 +980,11 @@ function serializePlayersList(room: RoomState) {
     colorIdx: p.colorIdx,
     color: p.color,
     king: p.king,
+    mounted: p.mounted,
+    yaw: p.yaw,
+    hp: p.hp,
+    aliveState: p.aliveState,
+    respawnSec: p.respawnSec,
     x: p.x,
     z: p.z,
   }));
@@ -878,19 +1151,46 @@ async function startServer() {
           if (cmd === 'CUR') {
             sender.x = clampCoord(parts[1]);
             sender.z = clampCoord(parts[2]);
-            sender.king = parts[3] === '1';
+            if (sender.aliveState === 0) sender.king = parts[3] === '1';
             if (parts[4] !== undefined) {
               sender.colorIdx = colorToIdx(parts[4]);
               sender.color = PLAYER_COLORS[sender.colorIdx];
             }
+            if (parts[5] !== undefined) sender.mounted = parts[5] === '1';
+            if (parts[6] !== undefined && Number.isFinite(Number(parts[6]))) sender.yaw = Number(parts[6]);
+            if (parts[7] === '1') sender.swingUntilMs = Date.now() + 280;
             sender.lastSeen = Date.now();
             broadcastCursor(room, sender, false, false);
           } else if (cmd === 'TOOL') {
-            applyToolMutation(room, sender, parts[1], parts[2], parts[3], parts[4], parts[5]);
+            if (sender.aliveState === 0 && !room.matchState.ended) {
+              applyToolMutation(room, sender, parts[1], parts[2], parts[3], parts[4], parts[5]);
+            }
           } else if (cmd === 'DEMO') {
-            applyDemolishMutation(room, sender, parts[1], parts[2]);
+            if (sender.aliveState === 0 && !room.matchState.ended) {
+              applyDemolishMutation(room, sender, parts[1], parts[2]);
+            }
           } else if (cmd === 'CLEAR') {
-            applyClearMutation(room, sender);
+            if (sender.aliveState === 0 && !room.matchState.ended) {
+              applyClearMutation(room, sender);
+            }
+          } else if (cmd === 'HIT') {
+            const targetSlot = Math.floor(Number(parts[1]) || 0);
+            const dmg = Number(parts[2]) || 25;
+            const target = Array.from(room.players.values()).find((pl) => pl.slot === targetSlot);
+            if (target) handlePvpHit(room, sender, target, dmg);
+          } else if (cmd === 'SELFDEAD') {
+            if (sender.aliveState === 0 && room.gameMode === 'combat' && room.players.size >= 2 && !room.matchState.ended) {
+              triggerPlayerDeath(room, sender, 'Tropas enemigas');
+            }
+          } else if (cmd === 'REMATCH') {
+            resetRoomMatch(room);
+          } else if (cmd === 'GMODE') {
+            const nextGm = parts[1] === '1' ? 'combat' : 'peaceful';
+            if (room.gameMode !== nextGm) {
+              room.gameMode = nextGm;
+              if (nextGm === 'peaceful') resetRoomMatch(room);
+              broadcastWs(room, { type: 'set_game_mode', gameMode: room.gameMode, senderId: sender.id }, sender.id);
+            }
           }
         }
       }
@@ -923,14 +1223,14 @@ async function startServer() {
     for (const act of actions) {
       if (!act || typeof act !== 'object') continue;
       const a = act as Record<string, unknown>;
-      if (a.type === 'tool' || a.type === 'place_object') {
+      if (sender.aliveState === 0 && !room.matchState.ended && (a.type === 'tool' || a.type === 'place_object')) {
         const tid = a.toolId !== undefined ? a.toolId : ITEM_TO_TOOL.get(String(a.itemType || ''));
         if (tid !== undefined) {
           applyToolMutation(room, sender, a.gx, a.gz, tid, a.rotSteps ?? a.rot, a.colorIdx ?? a.bannerColor, a.uid ?? a.objectUid, a.cityName);
         }
-      } else if (a.type === 'demolish' || a.type === 'remove_object') {
+      } else if (sender.aliveState === 0 && !room.matchState.ended && (a.type === 'demolish' || a.type === 'remove_object')) {
         applyDemolishMutation(room, sender, a.gx, a.gz, a.uid ?? a.objectUid);
-      } else if (a.type === 'clear') {
+      } else if (sender.aliveState === 0 && !room.matchState.ended && a.type === 'clear') {
         applyClearMutation(room, sender);
       }
     }
@@ -949,19 +1249,28 @@ async function startServer() {
     const since = Math.max(0, Math.floor(Number(req.query.since) || 0));
     const fmt = String(req.query.fmt || 'json');
 
-    if (playerId) {
-      const p = room.players.get(playerId);
-      if (p) p.lastSeen = Date.now();
-    }
+    const me = playerId ? room.players.get(playerId) : undefined;
+    if (me) me.lastSeen = Date.now();
     pruneStalePlayers(room);
+    checkRoomPvpState(room);
 
     const events = room.events.filter((e) => e.seq > since && e.senderId !== playerId);
 
     if (fmt === 'txt') {
       const lines: string[] = [`S|${room.seq}`];
+      lines.push(`GM|${room.gameMode === 'combat' ? 1 : 0}`);
+      if (me) {
+        const tcCnt = getPlayerTownCenters(room, me).length;
+        lines.push(`MY|${me.hp}|${me.aliveState}|${me.respawnSec}|${tcCnt}`);
+      }
+      lines.push(
+        `M|${room.matchState.ended ? 1 : 0}|${room.matchState.winnerSlot}|${room.matchState.winnerColorIdx}|${room.players.size}|${room.matchState.winnerName || '-'}`
+      );
+      const now = Date.now();
       for (const p of room.players.values()) {
         if (p.id === playerId) continue;
         lines.push(`P|${p.slot}|${p.platform}|${p.colorIdx}|${p.king ? 1 : 0}|${p.x.toFixed(2)}|${p.z.toFixed(2)}|${p.name}`);
+        lines.push(`Q|${p.slot}|${p.hp}|${p.aliveState}|${p.respawnSec}|${p.mounted ? 1 : 0}|${p.swingUntilMs > now ? 1 : 0}`);
       }
       for (const e of events) {
         lines.push(`E|${e.seq}|${e.kind}|${e.gx}|${e.gz}|${e.toolId}|${e.rot}|${e.colorIdx}|${e.elev}`);
@@ -974,6 +1283,8 @@ async function startServer() {
       ok: true,
       roomCode: room.code,
       seq: room.seq,
+      gameMode: room.gameMode,
+      matchState: room.matchState,
       players: serializePlayersList(room),
       events,
     });
@@ -1029,12 +1340,19 @@ async function startServer() {
           pInfo.king
         );
 
+        if (msg.gameMode === 'combat' && room.players.size <= 1) {
+          room.gameMode = 'combat';
+        }
         // Acknowledge existing players & world state immediately to the joiner
         try {
           ws.send(JSON.stringify({
             type: 'room_roster',
             roomCode: room.code,
             seed: room.seed,
+            gameMode: room.gameMode,
+            yourId: player.id,
+            yourSlot: player.slot,
+            matchState: room.matchState,
             players: serializePlayersList(room),
           }));
           if (room.objects.size > 0 || room.tiles.size > 0 || room.removedWild.size > 0) {
@@ -1086,6 +1404,7 @@ async function startServer() {
       const sender = upsertPlayer(room, peer.playerId, undefined, 'WEB', undefined);
 
       if (msg.type === 'place_object') {
+        if (sender.aliveState !== 0 || room.matchState.ended) return;
         const tid = ITEM_TO_TOOL.get(String(msg.itemType || ''));
         if (tid !== undefined) {
           applyToolMutation(
@@ -1103,8 +1422,10 @@ async function startServer() {
           );
         }
       } else if (msg.type === 'remove_object') {
+        if (sender.aliveState !== 0 || room.matchState.ended) return;
         applyDemolishMutation(room, sender, msg.gx, msg.gz, msg.objectUid, false, true);
       } else if (msg.type === 'paint_terrain' && Array.isArray(msg.changes)) {
+        if (sender.aliveState !== 0 || room.matchState.ended) return;
         for (const ch of msg.changes) {
           if (!ch || typeof ch !== 'object') continue;
           const c = ch as Record<string, unknown>;
@@ -1152,6 +1473,7 @@ async function startServer() {
         }
         broadcastWs(room, msg, sender.id);
       } else if (msg.type === 'remove_wild') {
+        if (sender.aliveState !== 0 || room.matchState.ended) return;
         const gx = clampGrid(msg.gx);
         const gz = clampGrid(msg.gz);
         room.removedWild.add(`${gx},${gz}`);
@@ -1174,11 +1496,15 @@ async function startServer() {
           sender.id
         );
       } else if (msg.type === 'clear_world') {
+        if (sender.aliveState !== 0 || room.matchState.ended) return;
         applyClearMutation(room, sender, false, true);
       } else if (msg.type === 'cursor_move') {
         sender.x = clampCoord(msg.x ?? msg.gx);
         sender.z = clampCoord(msg.z ?? msg.gz);
-        sender.king = Boolean(msg.king);
+        if (sender.aliveState === 0) sender.king = Boolean(msg.king);
+        if (msg.mounted !== undefined) sender.mounted = Boolean(msg.mounted);
+        if (typeof msg.yaw === 'number' && Number.isFinite(msg.yaw)) sender.yaw = msg.yaw;
+        if (msg.swinging) sender.swingUntilMs = Date.now() + 280;
         if (msg.name) sender.name = sanitizeName(msg.name, sender.name);
         if (msg.color !== undefined) {
           sender.colorIdx = colorToIdx(msg.color);
@@ -1186,8 +1512,30 @@ async function startServer() {
         }
         sender.lastSeen = Date.now();
         broadcastCursor(room, sender, false, true);
+      } else if (msg.type === 'pvp_attack') {
+        if (msg.attackerX !== undefined) sender.x = clampCoord(msg.attackerX);
+        if (msg.attackerZ !== undefined) sender.z = clampCoord(msg.attackerZ);
+        const targetId = sanitizeUid(msg.targetId || '');
+        let target = room.players.get(targetId);
+        if (!target && typeof msg.targetSlot === 'number') {
+          target = Array.from(room.players.values()).find((pl) => pl.slot === msg.targetSlot);
+        }
+        if (target) handlePvpHit(room, sender, target, msg.dmg ?? 25);
+      } else if (msg.type === 'pvp_self_dead') {
+        if (sender.aliveState === 0 && room.gameMode === 'combat' && room.players.size >= 2 && !room.matchState.ended) {
+          triggerPlayerDeath(room, sender, String(msg.killerName || 'Soldados enemigos'));
+        }
+      } else if (msg.type === 'match_rematch') {
+        resetRoomMatch(room);
+      } else if (msg.type === 'set_game_mode') {
+        room.gameMode = msg.gameMode === 'combat' ? 'combat' : 'peaceful';
+        if (room.gameMode === 'peaceful') resetRoomMatch(room);
+        broadcastWs(room, { type: 'set_game_mode', gameMode: room.gameMode, senderId: sender.id }, sender.id);
       } else if (msg.type === 'sync_state' && msg.snapshot && typeof msg.snapshot === 'object') {
         const snap = msg.snapshot as Record<string, unknown>;
+        if (snap.gameMode === 'combat' || snap.gameMode === 'peaceful') {
+          room.gameMode = snap.gameMode;
+        }
         if (room.objects.size === 0 && Array.isArray(snap.buildings)) {
           for (const b of snap.buildings) {
             if (!b || typeof b !== 'object') continue;
@@ -1247,6 +1595,7 @@ async function startServer() {
           encodeCpxPacket({ type: PKT_PEER_LEFT, platform: sender.platform, slot: sender.slot }),
           peer.playerId
         );
+        checkRoomPvpState(room);
         peer.roomCode = '';
       } else {
         broadcastWs(room, msg, sender.id);
@@ -1267,6 +1616,7 @@ async function startServer() {
           encodeCpxPacket({ type: PKT_PEER_LEFT, platform: existing.platform, slot: existing.slot })
         );
       }
+      checkRoomPvpState(room);
     });
   });
 
@@ -1403,19 +1753,39 @@ async function startServer() {
         const sender = upsertPlayer(room, peer.playerId, pkt.name || undefined, pkt.platform, pkt.a);
 
         if (pkt.type === PKT_TOOL) {
-          applyToolMutation(room, sender, pkt.gx, pkt.gz, pkt.a, pkt.b, pkt.c, undefined, undefined, true, false);
+          if (sender.aliveState === 0 && !room.matchState.ended) {
+            applyToolMutation(room, sender, pkt.gx, pkt.gz, pkt.a, pkt.b, pkt.c, undefined, undefined, true, false);
+          }
         } else if (pkt.type === PKT_DEMOLISH) {
-          applyDemolishMutation(room, sender, pkt.gx, pkt.gz, undefined, true, false);
+          if (sender.aliveState === 0 && !room.matchState.ended) {
+            applyDemolishMutation(room, sender, pkt.gx, pkt.gz, undefined, true, false);
+          }
         } else if (pkt.type === PKT_CURSOR) {
           sender.x = clampCoord(pkt.gx / 16.0);
           sender.z = clampCoord(pkt.gz / 16.0);
-          sender.king = pkt.b !== 0;
+          if (sender.aliveState === 0) sender.king = pkt.b !== 0;
+          sender.mounted = (pkt.c & 8) !== 0;
+          if ((pkt.c & 4) !== 0) sender.swingUntilMs = Date.now() + 280;
           sender.colorIdx = colorToIdx(pkt.a);
           sender.color = PLAYER_COLORS[sender.colorIdx];
           sender.lastSeen = Date.now();
           broadcastCursor(room, sender, true, false);
         } else if (pkt.type === PKT_CLEAR) {
-          applyClearMutation(room, sender, true, false);
+          if (sender.aliveState === 0 && !room.matchState.ended) {
+            applyClearMutation(room, sender, true, false);
+          }
+        } else if (pkt.type === PKT_PVP_HIT) {
+          if (pkt.extra === 999) {
+            // Self died (e.g. slain by opposing soldiers in real multiplayer)
+            if (sender.aliveState === 0 && room.gameMode === 'combat' && room.players.size >= 2 && !room.matchState.ended) {
+              triggerPlayerDeath(room, sender, 'Soldados enemigos');
+            }
+          } else {
+            const target = Array.from(room.players.values()).find((pl) => pl.slot === pkt.a);
+            if (target) handlePvpHit(room, sender, target, pkt.b || 25);
+          }
+        } else if (pkt.type === PKT_MATCH_END && pkt.c === 0) {
+          resetRoomMatch(room);
         }
       }
     });
@@ -1434,10 +1804,21 @@ async function startServer() {
           encodeCpxPacket({ type: PKT_PEER_LEFT, platform: existing.platform, slot: existing.slot })
         );
       }
+      checkRoomPvpState(room);
     };
     socket.on('close', cleanup);
     socket.on('error', cleanup);
   });
+
+  // Periodic authoritative PvP 30-second countdown & Town Center elimination ticker
+  setInterval(() => {
+    for (const room of rooms.values()) {
+      if (room.players.size > 0) {
+        pruneStalePlayers(room);
+        checkRoomPvpState(room);
+      }
+    }
+  }, 500);
 
   tcpServer.on('error', () => {
     // Optional direct LAN TCP port may be blocked in restricted containers; HTTP+WS on port 3000 remain active.

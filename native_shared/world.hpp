@@ -43,6 +43,8 @@ enum ObjKind : uint8_t {
   OBJ_ROCKS,
   OBJ_ORCHARD,
   OBJ_BANNER,
+  OBJ_BARRACKS,
+  OBJ_ARCHERY,
   OBJ_WILD_PINE,
   OBJ_WILD_OAK,
   OBJ_WILD_PALM,
@@ -85,6 +87,8 @@ enum ToolId : uint8_t {
   TOOL_ROCKS,
   TOOL_ORCHARD,
   TOOL_BANNER,
+  TOOL_BARRACKS,
+  TOOL_ARCHERY,
   TOOL_COUNT
 };
 
@@ -120,6 +124,8 @@ inline const ToolDef kTools[TOOL_COUNT] = {
   {TOOL_TOWER,       CAT_DEFENSAS,   "TORRE",         "TOR", OBJ_TOWER},
   {TOOL_CASTLE,      CAT_DEFENSAS,   "CASTILLO",      "CAS", OBJ_CASTLE},
   {TOOL_BRIDGE,      CAT_DEFENSAS,   "PUENTE",        "PNT", OBJ_BRIDGE},
+  {TOOL_BARRACKS,    CAT_DEFENSAS,   "CUARTEL",       "CUA", OBJ_BARRACKS},
+  {TOOL_ARCHERY,     CAT_DEFENSAS,   "GALERIA TIRO",  "ARQ", OBJ_ARCHERY},
 
   {TOOL_PINE,        CAT_NATURALEZA, "PINO",          "PIN", OBJ_PINE},
   {TOOL_OAK,         CAT_NATURALEZA, "ROBLE",         "ROB", OBJ_OAK},
@@ -128,6 +134,36 @@ inline const ToolDef kTools[TOOL_COUNT] = {
   {TOOL_ORCHARD,     CAT_NATURALEZA, "HUERTO",        "HUE", OBJ_ORCHARD},
   {TOOL_BANNER,      CAT_NATURALEZA, "ESTANDARTE",    "EST", OBJ_BANNER},
 };
+
+inline uint16_t getMaxHpForObj(ObjKind k) {
+  switch (k) {
+    case OBJ_CASTLE:      return 600;
+    case OBJ_CATHEDRAL:   return 500;
+    case OBJ_TOWN_CENTER: return 450;
+    case OBJ_BARRACKS:    return 320;
+    case OBJ_ARCHERY:     return 280;
+    case OBJ_TOWER:       return 280;
+    case OBJ_WALL:
+    case OBJ_GATE:        return 240;
+    case OBJ_BLACKSMITH:
+    case OBJ_MARKET:
+    case OBJ_MILL:        return 200;
+    case OBJ_HOUSE_A:
+    case OBJ_HOUSE_B:     return 160;
+    case OBJ_FOUNTAIN:
+    case OBJ_BRIDGE:      return 150;
+    case OBJ_NONE:        return 0;
+    default:              return 90;
+  }
+}
+
+inline bool isStructureKind(ObjKind k) {
+  return k != OBJ_NONE && k < OBJ_WILD_PINE && k != OBJ_PINE && k != OBJ_OAK && k != OBJ_PALM && k != OBJ_ROCKS;
+}
+
+inline bool isMilitarySpawnerKind(ObjKind k) {
+  return k == OBJ_BARRACKS || k == OBJ_ARCHERY || k == OBJ_CASTLE;
+}
 
 struct City {
   int gx = 0;
@@ -156,14 +192,49 @@ enum PlatformId : uint8_t {
   PLAT_WIIU = 3
 };
 
+enum GameMode : uint8_t {
+  MODE_PEACEFUL = 0,
+  MODE_COMBAT = 1
+};
+
+struct Soldier {
+  float x = 0.0f;
+  float z = 0.0f;
+  float yaw = 0.0f;
+  float phase = 0.0f;
+  int16_t hp = 55;
+  int16_t maxHp = 55;
+  float atkCooldown = 0.0f;
+  float hitFlash = 0.0f;
+  int16_t homeGx = 0;
+  int16_t homeGz = 0;
+  uint8_t factionColor = 0;
+  uint8_t variant = 0; // 0=espada cuartel, 1=arquero/guardia galeria, 2=caballero castillo
+};
+
+struct BuildingSlot {
+  int16_t gx = 0;
+  int16_t gz = 0;
+  uint8_t kind = 0;
+  uint8_t colorIdx = 0;
+  float spawnTimer = 2.0f;
+};
+
 struct PeerMarker {
   bool active = false;
   float x = 192.0f;
   float z = 192.0f;
   uint8_t colorIdx = 1;
   bool isKing = false;
+  bool mounted = false;
   uint8_t platform = PLAT_VITA;
   uint8_t slot = 0;
+  uint8_t hp = 100;
+  uint8_t aliveState = 0; // 0=alive, 1=respawning (30s), 2=spectator
+  uint8_t respawnSec = 0;
+  float yaw = 0.0f;
+  float swingTimer = 0.0f;
+  float walkPhase = 0.0f;
   float idleTimer = 0.0f;
   char name[16]{};
 };
@@ -174,10 +245,23 @@ struct KingdomWorld {
   uint8_t objKind[WORLD_SIZE * WORLD_SIZE]{};
   uint8_t objRot[WORLD_SIZE * WORLD_SIZE]{};
   uint8_t objColor[WORLD_SIZE * WORLD_SIZE]{};
+  uint8_t objOwnerSlot[WORLD_SIZE * WORLD_SIZE]{};
+  uint16_t objHp[WORLD_SIZE * WORLD_SIZE]{};
+  uint16_t objMaxHp[WORLD_SIZE * WORLD_SIZE]{};
 
   std::vector<City> cities;
   std::vector<Villager> villagers;
+  std::vector<Soldier> soldiers;
+  std::vector<BuildingSlot> structures;
   uint32_t seed = 4219;
+
+  GameMode gameMode = MODE_PEACEFUL;
+  int kingHp = 100;
+  int kingMaxHp = 100;
+  int kingKills = 0;
+  float swordSwingTimer = 0.0f;
+  float towerFireTimer = 0.0f;
+  uint32_t combatRng = 9876543U;
 
   static inline int idx(int gx, int gz) { return gz * WORLD_SIZE + gx; }
   static inline bool inBounds(int gx, int gz) { return gx >= 0 && gx < WORLD_SIZE && gz >= 0 && gz < WORLD_SIZE; }
@@ -210,6 +294,8 @@ struct KingdomWorld {
     seed = newSeed;
     cities.clear();
     villagers.clear();
+    soldiers.clear();
+    structures.clear();
 
     struct Lake { float cx, cz, rx, rz; };
     const Lake lakes[4] = {
@@ -225,6 +311,8 @@ struct KingdomWorld {
         objKind[id] = OBJ_NONE;
         objRot[id] = 0;
         objColor[id] = 0;
+        objHp[id] = 0;
+        objMaxHp[id] = 0;
 
         float nx = (float)gx / (float)WORLD_SIZE;
         float nz = (float)gz / (float)WORLD_SIZE;
@@ -444,7 +532,127 @@ struct KingdomWorld {
     std::snprintf(out, maxLen, "%s %s", kPrefixes[n % 8], kSuffixes[(n / 2 + n) % 8]);
   }
 
-  void applyToolAt(int gx, int gz, ToolId tool, uint8_t rot, uint8_t colorIdx, bool* outFoundedCity = nullptr) {
+  void upsertStructureRegistry(int gx, int gz, ObjKind k, uint8_t colorIdx) {
+    for (auto& s : structures) {
+      if (s.gx == gx && s.gz == gz) {
+        s.kind = (uint8_t)k;
+        s.colorIdx = colorIdx % 6;
+        s.spawnTimer = 1.6f;
+        return;
+      }
+    }
+    if (isStructureKind(k)) {
+      BuildingSlot bs;
+      bs.gx = (int16_t)gx;
+      bs.gz = (int16_t)gz;
+      bs.kind = (uint8_t)k;
+      bs.colorIdx = colorIdx % 6;
+      bs.spawnTimer = 1.4f;
+      structures.push_back(bs);
+    }
+  }
+
+  void removeStructureRegistry(int gx, int gz) {
+    structures.erase(
+      std::remove_if(structures.begin(), structures.end(),
+        [&](const BuildingSlot& s) { return s.gx == gx && s.gz == gz; }),
+      structures.end()
+    );
+    soldiers.erase(
+      std::remove_if(soldiers.begin(), soldiers.end(),
+        [&](const Soldier& s) { return s.homeGx == gx && s.homeGz == gz && s.hp <= 0; }),
+      soldiers.end()
+    );
+  }
+
+  void rebuildBuildingRegistryFromWorld() {
+    structures.clear();
+    for (int gz = 0; gz < WORLD_SIZE; ++gz) {
+      for (int gx = 0; gx < WORLD_SIZE; ++gx) {
+        int id = idx(gx, gz);
+        ObjKind k = (ObjKind)objKind[id];
+        if (k == OBJ_NONE) {
+          objHp[id] = 0;
+          objMaxHp[id] = 0;
+          continue;
+        }
+        uint16_t mhp = getMaxHpForObj(k);
+        objMaxHp[id] = mhp;
+        if (objHp[id] == 0 || objHp[id] > mhp) objHp[id] = mhp;
+        if (isStructureKind(k)) {
+          BuildingSlot bs;
+          bs.gx = (int16_t)gx;
+          bs.gz = (int16_t)gz;
+          bs.kind = (uint8_t)k;
+          bs.colorIdx = objColor[id] % 6;
+          bs.spawnTimer = 1.8f;
+          structures.push_back(bs);
+        }
+      }
+    }
+  }
+
+  void clearPlacedObjects() {
+    for (int i = 0; i < WORLD_SIZE * WORLD_SIZE; ++i) {
+      objKind[i] = OBJ_NONE;
+      objHp[i] = 0;
+      objMaxHp[i] = 0;
+      objOwnerSlot[i] = 0;
+    }
+    cities.clear();
+    villagers.clear();
+    soldiers.clear();
+    structures.clear();
+  }
+
+  int countTownCentersFor(uint8_t slot, uint8_t colorIdx, bool matchSlot) const {
+    int count = 0;
+    uint8_t cMod = colorIdx % 6;
+    for (const auto& c : cities) {
+      if (!inBounds(c.gx, c.gz)) continue;
+      int id = idx(c.gx, c.gz);
+      if (objKind[id] != OBJ_TOWN_CENTER) continue;
+      if (matchSlot && objOwnerSlot[id] != 0) {
+        if (objOwnerSlot[id] == slot) ++count;
+      } else if ((objColor[id] % 6) == cMod) {
+        ++count;
+      }
+    }
+    return count;
+  }
+
+  bool findFirstTownCenterFor(uint8_t slot, uint8_t colorIdx, bool matchSlot, int& outGx, int& outGz) const {
+    uint8_t cMod = colorIdx % 6;
+    for (const auto& c : cities) {
+      if (!inBounds(c.gx, c.gz)) continue;
+      int id = idx(c.gx, c.gz);
+      if (objKind[id] != OBJ_TOWN_CENTER) continue;
+      bool matches = (matchSlot && objOwnerSlot[id] != 0) ? (objOwnerSlot[id] == slot) : ((objColor[id] % 6) == cMod);
+      if (matches) {
+        outGx = c.gx;
+        outGz = c.gz;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void setPlacedObjectRaw(int gx, int gz, ObjKind ok, uint8_t rot, uint8_t colorIdx, uint8_t ownerSlot = 0) {
+    if (!inBounds(gx, gz)) return;
+    int id = idx(gx, gz);
+    if (objKind[id] == OBJ_HOUSE_A || objKind[id] == OBJ_HOUSE_B) removeVillagersAtHouse(gx, gz);
+    objKind[id] = ok;
+    objRot[id] = rot & 3;
+    objColor[id] = colorIdx % 6;
+    objOwnerSlot[id] = ownerSlot;
+    uint16_t mhp = getMaxHpForObj(ok);
+    objMaxHp[id] = mhp;
+    objHp[id] = mhp;
+    if (ok == OBJ_HOUSE_A || ok == OBJ_HOUSE_B) spawnVillagersForHouse(gx, gz, colorIdx);
+    upsertStructureRegistry(gx, gz, ok, colorIdx % 6);
+  }
+
+  void applyToolAt(int gx, int gz, ToolId tool, uint8_t rot, uint8_t colorIdx, bool* outFoundedCity = nullptr, uint8_t ownerSlot = 0) {
     if (!inBounds(gx, gz)) return;
     int id = idx(gx, gz);
 
@@ -453,8 +661,7 @@ struct KingdomWorld {
       if (tool == TOOL_WATER) {
         setHeight(gx, gz, -0.52f);
         if (objKind[id] != OBJ_BRIDGE && objKind[id] != OBJ_NONE) {
-          removeVillagersAtHouse(gx, gz);
-          objKind[id] = OBJ_NONE;
+          demolishAt(gx, gz);
         }
       } else if (getHeight(gx, gz) < 0.0f) {
         setHeight(gx, gz, 0.15f);
@@ -493,13 +700,18 @@ struct KingdomWorld {
     objKind[id] = ok;
     objRot[id] = rot & 3;
     objColor[id] = colorIdx % 6;
+    objOwnerSlot[id] = ownerSlot;
+    uint16_t mhp = getMaxHpForObj(ok);
+    objMaxHp[id] = mhp;
+    objHp[id] = mhp;
+    upsertStructureRegistry(gx, gz, ok, colorIdx % 6);
 
     if (ok == OBJ_HOUSE_A || ok == OBJ_HOUSE_B) {
       spawnVillagersForHouse(gx, gz, colorIdx);
     } else if (ok == OBJ_TOWN_CENTER) {
       bool exists = false;
       for (auto& c : cities) {
-        if (c.gx == gx && c.gz == gz) { exists = true; break; }
+        if (c.gx == gx && c.gz == gz) { exists = true; c.colorIdx = colorIdx % 6; break; }
       }
       if (!exists) {
         City c;
@@ -525,8 +737,281 @@ struct KingdomWorld {
         cities.end()
       );
     }
+    removeStructureRegistry(gx, gz);
     objKind[id] = OBJ_NONE;
     objRot[id] = 0;
+    objOwnerSlot[id] = 0;
+    objHp[id] = 0;
+    objMaxHp[id] = 0;
     return true;
+  }
+
+  bool damageBuildingAt(int gx, int gz, int dmg, bool& outCollapsed) {
+    outCollapsed = false;
+    if (!inBounds(gx, gz)) return false;
+    int id = idx(gx, gz);
+    ObjKind k = (ObjKind)objKind[id];
+    if (k == OBJ_NONE) return false;
+    if (objMaxHp[id] == 0) {
+      objMaxHp[id] = getMaxHpForObj(k);
+      objHp[id] = objMaxHp[id];
+    }
+    if ((int)objHp[id] <= dmg) {
+      demolishAt(gx, gz);
+      outCollapsed = true;
+    } else {
+      objHp[id] = (uint16_t)(objHp[id] - dmg);
+    }
+    return true;
+  }
+
+  void setGameMode(GameMode m) {
+    gameMode = m;
+    if (m == MODE_PEACEFUL) {
+      soldiers.clear();
+      kingHp = kingMaxHp;
+    }
+  }
+
+  int kingSwordStrike(float kingX, float kingZ, float kingYaw, uint8_t localColorIdx = 0) {
+    (void)kingYaw;
+    swordSwingTimer = 0.28f;
+    if (gameMode != MODE_COMBAT) return 0;
+    int slain = 0;
+    int hitAny = 0;
+    for (size_t i = 0; i < soldiers.size();) {
+      if (soldiers[i].factionColor == (localColorIdx % 6)) { ++i; continue; }
+      float dx = soldiers[i].x - kingX;
+      float dz = soldiers[i].z - kingZ;
+      if (dx * dx + dz * dz <= 2.65f * 2.65f) {
+        soldiers[i].hp -= 28;
+        soldiers[i].hitFlash = 0.22f;
+        float d = std::max(0.1f, std::hypot(dx, dz));
+        soldiers[i].x = std::clamp(soldiers[i].x + (dx / d) * 0.65f, 2.0f, (float)(WORLD_SIZE - 3));
+        soldiers[i].z = std::clamp(soldiers[i].z + (dz / d) * 0.65f, 2.0f, (float)(WORLD_SIZE - 3));
+        ++hitAny;
+        if (soldiers[i].hp <= 0) {
+          ++slain;
+          ++kingKills;
+          kingHp = std::min(kingMaxHp, kingHp + 12);
+          soldiers[i] = soldiers.back();
+          soldiers.pop_back();
+          continue;
+        }
+      }
+      ++i;
+    }
+    // King can also strike nearby hostile buildings!
+    int kx = std::clamp((int)std::round(kingX), 1, WORLD_SIZE - 2);
+    int kz = std::clamp((int)std::round(kingZ), 1, WORLD_SIZE - 2);
+    for (int dz = -2; dz <= 2; ++dz) {
+      for (int dx = -2; dx <= 2; ++dx) {
+        int gx = kx + dx, gz = kz + dz;
+        if (!inBounds(gx, gz)) continue;
+        int id = idx(gx, gz);
+        ObjKind k = (ObjKind)objKind[id];
+        if (!isStructureKind(k) || objColor[id] == (localColorIdx % 6)) continue;
+        float distSq = ((float)gx - kingX) * ((float)gx - kingX) + ((float)gz - kingZ) * ((float)gz - kingZ);
+        if (distSq <= 2.6f * 2.6f) {
+          bool collapsed = false;
+          damageBuildingAt(gx, gz, 26, collapsed);
+          ++hitAny;
+          if (collapsed) { ++slain; ++kingKills; }
+        }
+      }
+    }
+    return (slain > 0) ? (slain * 10 + hitAny) : hitAny;
+  }
+
+  void updateCombat(float dt, float anchorX, float anchorZ, bool kingActive,
+                    uint8_t localColorIdx, bool multiplayerCombatAllowed,
+                    bool& outKingHurt, bool& outDefeatedRespawn, bool& outTowerVolley, bool& outBuildingCollapsed) {
+    outKingHurt = false;
+    outDefeatedRespawn = false;
+    outTowerVolley = false;
+    outBuildingCollapsed = false;
+    if (swordSwingTimer > 0.0f) swordSwingTimer = std::max(0.0f, swordSwingTimer - dt);
+
+    if (gameMode != MODE_COMBAT || !multiplayerCombatAllowed) {
+      if (!soldiers.empty()) soldiers.clear();
+      return;
+    }
+
+    // 1. Spawn soldiers STRICTLY from military buildings (CUARTEL, GALERIA TIRO, CASTILLO)
+    for (size_t bi = 0; bi < structures.size(); ++bi) {
+      BuildingSlot& bs = structures[bi];
+      ObjKind ok = (ObjKind)bs.kind;
+      if (!isMilitarySpawnerKind(ok)) continue;
+      if ((ObjKind)objKind[idx(bs.gx, bs.gz)] != ok) continue;
+
+      int cap = (ok == OBJ_BARRACKS) ? 3 : 2;
+      int activeForHome = 0;
+      for (const auto& s : soldiers) {
+        if (s.homeGx == bs.gx && s.homeGz == bs.gz) ++activeForHome;
+      }
+      if (activeForHome >= cap) continue;
+
+      bs.spawnTimer -= dt;
+      if (bs.spawnTimer <= 0.0f && soldiers.size() < 42) {
+        bs.spawnTimer = (ok == OBJ_CASTLE) ? 7.5f : 5.5f;
+        combatRng = combatRng * 1664525U + 1013904223U;
+        float ang = ((combatRng & 0xFFFFU) / 65535.0f) * 6.2831853f;
+        float sx = std::clamp((float)bs.gx + std::cos(ang) * 1.45f, 2.0f, (float)(WORLD_SIZE - 3));
+        float sz = std::clamp((float)bs.gz + std::sin(ang) * 1.45f, 2.0f, (float)(WORLD_SIZE - 3));
+        Soldier ns;
+        ns.x = sx;
+        ns.z = sz;
+        ns.yaw = ang;
+        ns.homeGx = bs.gx;
+        ns.homeGz = bs.gz;
+        ns.factionColor = bs.colorIdx % 6;
+        ns.variant = (ok == OBJ_ARCHERY) ? 1 : (ok == OBJ_CASTLE ? 2 : 0);
+        ns.maxHp = (ns.variant == 2) ? 85 : ((ns.variant == 1) ? 45 : 65);
+        ns.hp = ns.maxHp;
+        ns.phase = ((combatRng >> 8) & 255) * 0.03f;
+        soldiers.push_back(ns);
+      }
+    }
+
+    // 2. Defensive towers & castles fire ONLY at opposing-faction soldiers
+    towerFireTimer -= dt;
+    if (towerFireTimer <= 0.0f && !soldiers.empty()) {
+      towerFireTimer = 1.35f;
+      for (const auto& bs : structures) {
+        if (bs.kind != OBJ_TOWER && bs.kind != OBJ_CASTLE) continue;
+        float rangeSq = (bs.kind == OBJ_CASTLE) ? (10.5f * 10.5f) : (8.5f * 8.5f);
+        for (size_t si = 0; si < soldiers.size(); ++si) {
+          if (soldiers[si].factionColor == bs.colorIdx) continue;
+          float dx = soldiers[si].x - (float)bs.gx;
+          float dz = soldiers[si].z - (float)bs.gz;
+          if (dx * dx + dz * dz <= rangeSq) {
+            soldiers[si].hp -= (bs.kind == OBJ_CASTLE) ? 18 : 12;
+            soldiers[si].hitFlash = 0.22f;
+            outTowerVolley = true;
+            if (soldiers[si].hp <= 0) {
+              if (bs.colorIdx == (localColorIdx % 6)) ++kingKills;
+              soldiers[si] = soldiers.back();
+              soldiers.pop_back();
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    // 3. Soldier AI: fight opposing soldiers, attack King (if hostile), or besiege enemy buildings until collapse
+    for (size_t i = 0; i < soldiers.size(); ++i) {
+      Soldier& s = soldiers[i];
+      if (s.hitFlash > 0.0f) s.hitFlash = std::max(0.0f, s.hitFlash - dt);
+      if (s.atkCooldown > 0.0f) s.atkCooldown = std::max(0.0f, s.atkCooldown - dt);
+
+      int bestEnemyIdx = -1;
+      float bestEnemyDist = 1e9f;
+      for (size_t j = 0; j < soldiers.size(); ++j) {
+        if (i == j || soldiers[j].factionColor == s.factionColor) continue;
+        float d = std::hypot(soldiers[j].x - s.x, soldiers[j].z - s.z);
+        if (d < bestEnemyDist) { bestEnemyDist = d; bestEnemyIdx = (int)j; }
+      }
+
+      bool isHostileToLocal = (s.factionColor != (localColorIdx % 6));
+      float kingDist = (kingActive && isHostileToLocal) ? std::hypot(anchorX - s.x, anchorZ - s.z) : 1e9f;
+
+      int bestBldIdx = -1;
+      float bestBldDist = 1e9f;
+      for (size_t bi = 0; bi < structures.size(); ++bi) {
+        const auto& b = structures[bi];
+        if (b.colorIdx == s.factionColor) continue;
+        if (objKind[idx(b.gx, b.gz)] == OBJ_NONE) continue;
+        float d = std::hypot((float)b.gx - s.x, (float)b.gz - s.z);
+        if (isMilitarySpawnerKind((ObjKind)b.kind) || b.kind == OBJ_TOWN_CENTER) d *= 0.85f;
+        if (d < bestBldDist) { bestBldDist = d; bestBldIdx = (int)bi; }
+      }
+
+      // Target arbitration
+      enum TargetType { TGT_PATROL, TGT_SOLDIER, TGT_KING, TGT_BUILDING } tgtType = TGT_PATROL;
+      float tx = (float)s.homeGx, tz = (float)s.homeGz;
+      float atkRange = (s.variant == 1) ? 4.2f : 1.25f;
+
+      if (bestEnemyIdx >= 0 && bestEnemyDist < 22.0f && bestEnemyDist <= kingDist + 2.0f) {
+        tgtType = TGT_SOLDIER;
+        tx = soldiers[bestEnemyIdx].x;
+        tz = soldiers[bestEnemyIdx].z;
+      } else if (kingActive && isHostileToLocal && kingDist < 20.0f && (bestBldIdx < 0 || kingDist < bestBldDist + 4.0f)) {
+        tgtType = TGT_KING;
+        tx = anchorX;
+        tz = anchorZ;
+      } else if (bestBldIdx >= 0) {
+        tgtType = TGT_BUILDING;
+        tx = (float)structures[bestBldIdx].gx;
+        tz = (float)structures[bestBldIdx].gz;
+        atkRange = (s.variant == 1) ? 4.4f : 1.35f;
+      } else if (bestEnemyIdx >= 0) {
+        tgtType = TGT_SOLDIER;
+        tx = soldiers[bestEnemyIdx].x;
+        tz = soldiers[bestEnemyIdx].z;
+      } else if (kingActive && isHostileToLocal) {
+        tgtType = TGT_KING;
+        tx = anchorX;
+        tz = anchorZ;
+      } else {
+        // Patrol neatly around own barracks/castle
+        float patrolAng = (float)i * 1.9f + s.phase * 0.08f;
+        tx = std::clamp((float)s.homeGx + std::cos(patrolAng) * 2.4f, 2.0f, (float)(WORLD_SIZE - 3));
+        tz = std::clamp((float)s.homeGz + std::sin(patrolAng) * 2.4f, 2.0f, (float)(WORLD_SIZE - 3));
+        atkRange = 0.45f;
+      }
+
+      float dx = tx - s.x;
+      float dz = tz - s.z;
+      float d = std::hypot(dx, dz);
+      if (d > atkRange) {
+        float baseSp = (s.variant == 1) ? 2.55f : ((s.variant == 2) ? 2.15f : 2.35f);
+        float sp = baseSp * dt;
+        float nx = s.x + (dx / std::max(0.01f, d)) * sp;
+        float nz = s.z + (dz / std::max(0.01f, d)) * sp;
+        int ngx = (int)std::round(nx), ngz = (int)std::round(nz);
+        if (inBounds(ngx, ngz) && (tileType[idx(ngx, ngz)] != TILE_WATER || objKind[idx(ngx, ngz)] == OBJ_BRIDGE)) {
+          s.x = nx; s.z = nz;
+        } else {
+          // Slight slide around water
+          if (inBounds(ngx, (int)std::round(s.z)) && tileType[idx(ngx, (int)std::round(s.z))] != TILE_WATER) s.x = nx;
+          if (inBounds((int)std::round(s.x), ngz) && tileType[idx((int)std::round(s.x), ngz)] != TILE_WATER) s.z = nz;
+        }
+        s.yaw = std::atan2(dx, dz);
+        s.phase += dt * 8.5f;
+      } else if (tgtType != TGT_PATROL && s.atkCooldown <= 0.0f) {
+        s.yaw = std::atan2(dx, dz);
+        s.atkCooldown = (s.variant == 1) ? 1.35f : 1.1f;
+        int dmg = (s.variant == 2) ? 16 : ((s.variant == 1) ? 11 : 13);
+
+        if (tgtType == TGT_SOLDIER && bestEnemyIdx >= 0 && bestEnemyIdx < (int)soldiers.size()) {
+          Soldier& foe = soldiers[bestEnemyIdx];
+          foe.hp -= dmg;
+          foe.hitFlash = 0.2f;
+          if (foe.hp <= 0) {
+            if (!isHostileToLocal) ++kingKills;
+            size_t deadIdx = (size_t)bestEnemyIdx;
+            soldiers[deadIdx] = soldiers.back();
+            soldiers.pop_back();
+            if (deadIdx < i) --i;
+            if (i >= soldiers.size()) break;
+          }
+        } else if (tgtType == TGT_KING && kingActive && isHostileToLocal) {
+          kingHp -= dmg;
+          outKingHurt = true;
+          if (kingHp <= 0) {
+            kingHp = kingMaxHp;
+            outDefeatedRespawn = true;
+            return;
+          }
+        } else if (tgtType == TGT_BUILDING && bestBldIdx >= 0 && bestBldIdx < (int)structures.size()) {
+          int bgx = structures[bestBldIdx].gx;
+          int bgz = structures[bestBldIdx].gz;
+          bool collapsed = false;
+          damageBuildingAt(bgx, bgz, dmg + 6, collapsed);
+          if (collapsed) outBuildingCollapsed = true;
+        }
+      }
+    }
   }
 };

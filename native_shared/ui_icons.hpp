@@ -176,6 +176,20 @@ inline void drawToolIconVP(const UIViewport& vp, int x, int y, ToolId tid, uint8
       drawRectVP(vp, x + 9, y + 4, 13, 9, pCol);
       drawRectVP(vp, x + 12, y + 6, 5, 5, gold);
       break;
+    case TOOL_BARRACKS:
+      drawRectVP(vp, x + 2, y + 11, 22, 13, stone);
+      drawRectVP(vp, x + 1, y + 6, 24, 5, pCol);
+      drawRectVP(vp, x + 10, y + 15, 6, 9, woodD);
+      drawLineVP(vp, x + 4, y + 2, x + 13, y + 10, gold);
+      drawLineVP(vp, x + 22, y + 2, x + 13, y + 10, gold);
+      break;
+    case TOOL_ARCHERY:
+      drawRectVP(vp, x + 2, y + 12, 15, 12, wood);
+      drawRectVP(vp, x + 1, y + 8, 17, 4, pCol);
+      drawCircleVP(vp, x + 20, y + 16, 5, cream);
+      drawCircleVP(vp, x + 20, y + 16, 2, rgba(206, 48, 38));
+      drawLineVP(vp, x + 15, y + 6, x + 20, y + 16, gold);
+      break;
     default: break;
   }
 }

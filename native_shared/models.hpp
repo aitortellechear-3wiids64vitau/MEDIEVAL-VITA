@@ -260,6 +260,30 @@ inline void drawObject3D(const Renderer3D& r, ObjKind kind, const Vec3& pos,
       r.drawBox(lp(0.20f, 1.04f, 0), 0.38f, 0.24f, 0.04f, rotY, bannerCol, tintMode);
       break;
     }
+
+    case OBJ_BARRACKS: {
+      r.drawBox(lp(0, 0.07f, 0), 1.32f, 0.14f, 1.18f, rotY, darkStone, tintMode);
+      r.drawBox(lp(0, 0.48f, 0), 1.12f, 0.68f, 0.96f, rotY, stone, tintMode);
+      r.drawBox(lp(0, 0.34f, 0.49f), 0.32f, 0.48f, 0.06f, rotY, oakDoor, tintMode);
+      r.drawGableRoof(lp(0, 0.82f, 0), 1.22f, 0.46f, 1.06f, rotY, bannerCol, timber, tintMode);
+      // Corner battlement pillar + training shield emblem
+      r.drawBox(lp(-0.48f, 0.62f, 0.38f), 0.22f, 1.04f, 0.22f, rotY, darkStone, tintMode);
+      r.drawBox(lp( 0.48f, 0.62f, 0.38f), 0.22f, 1.04f, 0.22f, rotY, darkStone, tintMode);
+      r.drawBox(lp( 0.34f, 0.92f, 0.0f), 0.04f, 0.60f, 0.04f, 0.0f, gold, tintMode);
+      r.drawBox(lp( 0.46f, 1.14f, 0.0f), 0.24f, 0.16f, 0.04f, rotY, bannerCol, tintMode);
+      break;
+    }
+
+    case OBJ_ARCHERY: {
+      r.drawBox(lp(0, 0.05f, 0), 1.08f, 0.10f, 0.96f, rotY, darkStone, tintMode);
+      r.drawBox(lp(-0.18f, 0.36f, -0.06f), 0.64f, 0.52f, 0.72f, rotY, woodDeck, tintMode);
+      r.drawGableRoof(lp(-0.18f, 0.62f, -0.06f), 0.74f, 0.34f, 0.80f, rotY, bannerCol, timber, tintMode);
+      // Archery targets beside pavilion
+      r.drawCylinder(lp(0.32f, 0.12f, 0.22f), 0.14f, 0.46f, 6, rotY, ColorRGB{212, 184, 102}, tintMode);
+      r.drawBox(lp(0.32f, 0.36f, 0.26f), 0.24f, 0.24f, 0.05f, rotY, {218, 44, 38}, tintMode);
+      r.drawBox(lp(0.32f, 0.36f, 0.28f), 0.10f, 0.10f, 0.05f, rotY, gold, tintMode);
+      break;
+    }
   }
 }
 
@@ -352,9 +376,12 @@ inline void drawKingAndHorse3D(const Renderer3D& r, float wx, float groundY, flo
   r.drawBox(hp(0.20f, riderBaseY + 0.18f, 0.08f), 0.08f, 0.04f, 0.10f, yaw, gold);
 }
 
-// 3D floating teammate beacon for cross-platform multiplayer (WEB / VITA / 3DS / WIIU)
+inline void drawKingSwordSlash3D(const Renderer3D& r, float wx, float groundY, float wz,
+                                   float yaw, float swingTimer);
+
+// 3D teammate / rival King rendering for cross-platform multiplayer (WEB / VITA / 3DS / WIIU)
 inline void drawTeammateMarker3D(const Renderer3D& r, const PeerMarker& peer, float groundY, float timeSec) {
-  if (!peer.active) return;
+  if (!peer.active || peer.aliveState == 2) return; // Spectators are invisible
   static const ColorRGB kPlatCols[4] = {
     {64, 198, 240},  // WEB (cyan)
     {74, 148, 255},  // VITA (royal blue)
@@ -363,14 +390,88 @@ inline void drawTeammateMarker3D(const Renderer3D& r, const PeerMarker& peer, fl
   };
   ColorRGB col = getPlayerBannerColor(peer.colorIdx);
   ColorRGB platCol = kPlatCols[peer.platform & 3];
+
+  if (peer.aliveState == 1) {
+    // Respawning fallen ghost ring
+    float pulse = 0.55f + std::sin(timeSec * 6.0f) * 0.25f;
+    r.drawBox({peer.x, groundY + 0.08f, peer.z}, pulse, 0.05f, pulse, timeSec * 1.5f, {160, 72, 72}, 1);
+    return;
+  }
+
+  if (peer.isKing) {
+    drawKingAndHorse3D(r, peer.x, groundY, peer.z, peer.yaw, peer.mounted, peer.walkPhase, peer.colorIdx);
+    if (peer.swingTimer > 0.0f) {
+      drawKingSwordSlash3D(r, peer.x, groundY, peer.z, peer.yaw, peer.swingTimer);
+    }
+    // Overhead PvP King Health Bar + Platform jewel
+    float hpFrac = std::clamp((float)peer.hp / 100.0f, 0.04f, 1.0f);
+    float barY = groundY + (peer.mounted ? 1.98f : 1.54f);
+    r.drawBox({peer.x, barY, peer.z}, 0.66f, 0.07f, 0.07f, 0.0f, {24, 18, 16});
+    r.drawBox({peer.x, barY + 0.01f, peer.z}, 0.62f * hpFrac, 0.06f, 0.08f, 0.0f, col);
+    r.drawBox({peer.x, barY + 0.16f, peer.z}, 0.16f, 0.16f, 0.16f, timeSec * 2.0f, platCol);
+    return;
+  }
+
   float bob = std::sin(timeSec * 4.0f) * 0.12f;
   r.drawBox({peer.x, groundY + 0.08f, peer.z}, 0.78f, 0.06f, 0.78f, 0.0f, col);
   r.drawBox({peer.x, groundY + 0.78f + bob, peer.z}, 0.07f, 0.90f, 0.07f, 0.0f, {244, 204, 68});
   r.drawBox({peer.x + 0.21f, groundY + 1.08f + bob, peer.z}, 0.38f, 0.22f, 0.05f, timeSec * 1.4f, col);
   // Platform crystal jewel atop the beacon
   r.drawBox({peer.x, groundY + 1.34f + bob, peer.z}, 0.22f, 0.22f, 0.22f, timeSec * 2.0f, platCol);
-  if (peer.isKing) {
-    // Mini golden crown ring when remote ally is in King Mode
-    r.drawBox({peer.x, groundY + 1.54f + bob, peer.z}, 0.28f, 0.08f, 0.28f, 0.0f, {250, 212, 72});
-  }
 }
+
+inline void drawSoldier3D(const Renderer3D& r, const Soldier& sd, float groundY, uint8_t localColorIdx) {
+  float cy = std::cos(sd.yaw), sy = std::sin(sd.yaw);
+  auto hp = [&](float lx, float ly, float lz) -> Vec3 {
+    return Renderer3D::rotLocal({sd.x, groundY, sd.z}, lx, ly, lz, cy, sy);
+  };
+  float bob = std::fabs(std::sin(sd.phase)) * 0.05f;
+  uint8_t tint = (sd.hitFlash > 0.0f) ? 2 : 0;
+  ColorRGB fCol = getPlayerBannerColor(sd.factionColor);
+  ColorRGB steel{174, 182, 194};
+  ColorRGB armor = (sd.variant == 2) ? steel : ((sd.variant == 1) ? ColorRGB{86, 102, 74} : ColorRGB{122, 128, 138});
+  ColorRGB leather{92, 62, 38};
+
+  float st = std::sin(sd.phase) * 0.12f;
+  r.drawBox(hp(-0.07f, 0.13f,  st), 0.08f, 0.26f, 0.09f, sd.yaw, leather, tint);
+  r.drawBox(hp( 0.07f, 0.13f, -st), 0.08f, 0.26f, 0.09f, sd.yaw, leather, tint);
+  r.drawBox(hp(0, 0.36f + bob, 0), 0.24f, 0.30f, 0.17f, sd.yaw, armor, tint);
+  r.drawOrientedBox(hp(0, 0.34f + bob, -0.13f), 0.25f, 0.32f, 0.04f, 0.22f, sd.yaw, fCol, tint);
+  r.drawBox(hp(0, 0.58f + bob, 0), 0.16f, 0.16f, 0.16f, sd.yaw, (sd.variant == 1) ? ColorRGB{226, 186, 150} : steel, tint);
+  // Faction crest / helmet plume
+  r.drawBox(hp(0, 0.69f + bob, 0), 0.07f, 0.08f, 0.12f, sd.yaw, fCol, tint);
+  // Shield / off-hand
+  r.drawBox(hp(-0.18f, 0.38f + bob, 0.08f), 0.05f, 0.24f, 0.20f, sd.yaw, fCol, tint);
+  // Sword / Halberd / Bow
+  r.drawOrientedBox(hp(0.18f, 0.44f + bob, 0.15f), 0.04f, (sd.variant == 1) ? 0.28f : 0.38f, 0.06f, 0.60f, sd.yaw,
+                    (sd.variant == 1) ? ColorRGB{148, 96, 48} : steel, tint);
+
+  // Floating HP bar above soldier (allied green-gold vs enemy crimson)
+  bool isAlly = (sd.factionColor == (localColorIdx % 6));
+  float hpFrac = std::clamp((float)sd.hp / (float)std::max<int16_t>(1, sd.maxHp), 0.05f, 1.0f);
+  r.drawBox({sd.x, groundY + 0.88f + bob, sd.z}, 0.40f, 0.05f, 0.05f, 0.0f, {24, 20, 18});
+  r.drawBox({sd.x, groundY + 0.89f + bob, sd.z}, 0.38f * hpFrac, 0.04f, 0.06f, 0.0f,
+            isAlly ? ColorRGB{64, 204, 108} : ColorRGB{226, 52, 46});
+}
+
+inline void drawBuildingHpBar3D(const Renderer3D& r, float wx, float groundY, float wz,
+                                 uint16_t hp, uint16_t maxHp, uint8_t ownerColorIdx) {
+  if (maxHp == 0 || hp >= maxHp) return;
+  float frac = std::clamp((float)hp / (float)maxHp, 0.04f, 1.0f);
+  ColorRGB fill = getPlayerBannerColor(ownerColorIdx);
+  float by = groundY + 1.85f;
+  r.drawBox({wx, by, wz}, 0.88f, 0.08f, 0.08f, 0.0f, {20, 18, 16});
+  r.drawBox({wx, by + 0.01f, wz}, 0.84f * frac, 0.07f, 0.09f, 0.0f, fill);
+}
+
+inline void drawKingSwordSlash3D(const Renderer3D& r, float wx, float groundY, float wz,
+                                   float yaw, float swingTimer) {
+  if (swingTimer <= 0.0f) return;
+  float cy = std::cos(yaw), sy = std::sin(yaw);
+  float t = 1.0f - (swingTimer / 0.28f);
+  float sweep = -0.9f + t * 1.8f;
+  Vec3 arc = Renderer3D::rotLocal({wx, groundY + 0.55f, wz}, std::sin(sweep) * 1.1f, 0.0f, std::cos(sweep) * 1.1f, cy, sy);
+  r.drawBox(arc, 0.48f, 0.06f, 0.18f, yaw + sweep, {255, 224, 108});
+  r.drawBox({wx, groundY + 0.12f, wz}, 1.95f * (0.4f + t * 0.6f), 0.03f, 1.95f * (0.4f + t * 0.6f), yaw + t * 2.0f, {250, 200, 74});
+}
+

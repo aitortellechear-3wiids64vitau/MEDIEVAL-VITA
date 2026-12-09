@@ -258,6 +258,58 @@
         margin-top: 2px;
       }
 
+      .start-mode-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-bottom: 12px;
+        text-align: left;
+      }
+
+      .mode-card {
+        background: rgba(18, 15, 12, 0.9);
+        border: 1px solid rgba(111, 86, 41, 0.72);
+        border-radius: 4px;
+        padding: 8px 10px;
+        cursor: pointer;
+        color: var(--text-main);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+
+      .mode-card:hover {
+        border-color: var(--gold-mid);
+        background: rgba(38, 32, 24, 0.95);
+      }
+
+      .mode-card.selected-peace {
+        border-color: #5bc483;
+        background: linear-gradient(180deg, rgba(35, 68, 48, 0.92) 0%, rgba(19, 36, 25, 0.96) 100%);
+      }
+
+      .mode-card.selected-combat {
+        border-color: #ee6c5e;
+        background: linear-gradient(180deg, rgba(84, 32, 28, 0.92) 0%, rgba(44, 17, 15, 0.96) 100%);
+      }
+
+      .mode-card-title {
+        font-family: var(--font-display);
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--gold-bright);
+      }
+
+      .mode-card-desc {
+        font-size: 10px;
+        line-height: 1.3;
+        color: var(--text-muted);
+      }
+
+      .mode-badge-peace { color: #72e09d; font-weight: 700; }
+      .mode-badge-combat { color: #ff8274; font-weight: 700; }
+
       /* Barra superior */
       #top-header {
         position: absolute;
@@ -680,6 +732,48 @@
       }
       #vita-stage.photo-mode #photo-exit-btn { pointer-events: auto; opacity: 0.78; }
 
+      /* Banners PvP (Reaparición 30s / Espectador) y Modal Fin de Partida */
+      .pvp-banner {
+        position: absolute;
+        top: 42px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: none;
+        align-items: center;
+        gap: 10px;
+        padding: 6px 14px;
+        border-radius: 4px;
+        font-size: 11.5px;
+        font-weight: 700;
+        z-index: 30;
+        pointer-events: none;
+        white-space: nowrap;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.72);
+      }
+      .pvp-banner.visible { display: flex; }
+      #pvp-respawn-banner {
+        background: rgba(74, 22, 18, 0.94);
+        border: 1px solid #e06a5a;
+        color: #ffded8;
+      }
+      #pvp-spectator-banner {
+        background: rgba(24, 28, 38, 0.94);
+        border: 1px solid #7ca2d6;
+        color: #d8e8ff;
+      }
+      #pvp-match-card {
+        width: 410px;
+        text-align: center;
+      }
+      .pvp-outcome-title {
+        font-family: var(--font-display);
+        font-size: 22px;
+        margin: 4px 0 6px;
+        letter-spacing: 0.04em;
+      }
+      .pvp-outcome-title.win { color: #f6d36b; }
+      .pvp-outcome-title.lose { color: #e87062; }
+
       /* Modales compactos (Multijugador y GitHub) */
       .aoe-modal {
         position: absolute;
@@ -818,6 +912,9 @@
           <div class="header-meta">
             <span>384×384</span>
             <span class="meta-sep">·</span>
+            <span id="stat-mode" class="mode-badge-peace">Pacífico</span>
+            <span id="stat-combat" style="display:none;color:#ffd8a6;">♥100 · ⚔0</span>
+            <span class="meta-sep">·</span>
             <span id="stat-biome">Pradera</span>
             <span class="meta-sep">·</span>
             <span id="stat-buildings">Piezas: 0</span>
@@ -852,6 +949,7 @@
             <span class="key-cap">Esc / Retroceso</span><span class="key-desc">Demoler (○)</span>
             <span class="key-cap">Tab</span><span class="key-desc">Modo Foto (□)</span>
             <span class="key-cap">F / H / Shift</span><span class="key-desc">Rey / Caballo / Galope</span>
+            <span class="key-cap">Espacio</span><span class="key-desc">Atacar con espada (Peleas)</span>
             <span class="key-cap">M</span><span class="key-desc">Música ambiental</span>
           </div>
         </aside>
@@ -889,7 +987,7 @@
               </button>
               <button class="aoe-tab" data-tab="murallas" role="tab" aria-selected="false">
                 <svg class="ui-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21V9h3v3h3V9h4v3h3V9h3v12H4z"/></svg>
-                Murallas
+                Defensas
               </button>
               <button class="aoe-tab" data-tab="naturaleza" role="tab" aria-selected="false">
                 <svg class="ui-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22v-6M12 3l6 9H6l6-9zm0 6 5 7H7l5-7z"/></svg>
@@ -931,10 +1029,11 @@
                   ▾
                 </button>
                 <div id="file-dropdown" class="aoe-dropdown" role="menu">
+                  <button id="btn-export-sav" class="aoe-btn active-gold" type="button" role="menuitem">Guardar partida (.sav)</button>
+                  <button id="btn-import" class="aoe-btn" type="button" role="menuitem">Cargar .sav / .json</button>
                   <button id="btn-save" class="aoe-btn" type="button" role="menuitem">Guardar en navegador</button>
-                  <button id="btn-load" class="aoe-btn" type="button" role="menuitem">Cargar guardado</button>
+                  <button id="btn-load" class="aoe-btn" type="button" role="menuitem">Cargar del navegador</button>
                   <button id="btn-export" class="aoe-btn" type="button" role="menuitem">Exportar .json</button>
-                  <button id="btn-import" class="aoe-btn" type="button" role="menuitem">Importar .json</button>
                   <button id="btn-clear" class="aoe-btn" type="button" role="menuitem">Limpiar construcciones</button>
                 </div>
               </div>
@@ -949,13 +1048,14 @@
               <strong>Modo Rey</strong>
               <span>WASD: Caminar / Cabalgar</span>
               <span>·</span>
-              <span>Shift: Galope Real</span>
+              <span>Shift: Galope</span>
               <span>·</span>
-              <span>H: Montar / Bajar</span>
+              <span>Espacio: Espada</span>
               <span>·</span>
-              <span>F: Volver a Arquitecto</span>
+              <span>H: Caballo</span>
             </div>
             <div class="action-group">
+              <button id="btn-attack" class="aoe-btn active-danger" type="button" style="display:none;">Atacar (Espacio)</button>
               <button id="btn-call-horse" class="aoe-btn active-gold" type="button">Montar / Bajar (H)</button>
               <button id="btn-exit-king" class="aoe-btn" type="button">Modo Arquitecto (F)</button>
             </div>
@@ -968,19 +1068,30 @@
         <section id="start-screen" aria-label="Pantalla de inicio">
           <div class="start-card">
             <h2 class="start-title">Reino de Bolsillo</h2>
-            <p class="start-sub">Mundo natural 384×384 · Ríos, lagos, montañas, panel trasero Vita y salas privadas</p>
+            <p class="start-sub">Mundo natural 384×384 · Elige modo antes de entrar o carga una partida .sav</p>
             <div class="start-profile">
               <input id="start-name" class="aoe-input" type="text" maxlength="16" value="Monarca" placeholder="Tu nombre" />
               <div id="start-colors" class="color-picker-row"></div>
             </div>
+            <div class="start-mode-grid" role="radiogroup" aria-label="Modo de juego">
+              <button id="btn-mode-peaceful" class="mode-card selected-peace" type="button">
+                <span class="mode-card-title">Modo Pacífico (Solo / Sala)</span>
+                <span class="mode-card-desc">Construcción libre sin enemigos. En solitario solo se permite Pacífico.</span>
+              </button>
+              <button id="btn-mode-combat" class="mode-card" type="button">
+                <span class="mode-card-title">Modo Peleas (Multi / IA Rival)</span>
+                <span class="mode-card-desc">Solo Multijugador o con IA Rival que funda ciudades y cuarteles enemigos.</span>
+              </button>
+            </div>
             <div class="start-actions">
-              <button id="btn-start-solo" class="start-btn primary" type="button">Comenzar en Mundo Libre</button>
+              <button id="btn-start-solo" class="start-btn primary" type="button">Comenzar Un Jugador (Pacífico)</button>
               <button id="btn-start-create" class="start-btn" type="button">Crear Sala Privada Multijugador</button>
               <div class="start-join-row">
                 <input id="start-join-code" class="aoe-input" type="text" maxlength="12" placeholder="Código de sala (ej. VITA-4829)" style="text-transform: uppercase" />
                 <button id="btn-start-join" class="start-btn" type="button">Unirse</button>
               </div>
-              <button id="btn-start-load" class="start-btn" type="button" style="display: none;">Continuar Reino Guardado</button>
+              <button id="btn-start-load-sav" class="start-btn" type="button">Cargar partida desde archivo (.sav)</button>
+              <button id="btn-start-load" class="start-btn" type="button" style="display: none;">Continuar Reino del Navegador</button>
             </div>
           </div>
         </section>
@@ -1027,7 +1138,7 @@
                 <span class="panel-label" style="margin: 0;">Jugadores en la Sala (Todas las Plataformas)</span>
                 <label style="font-size: 11px; color: var(--gold-bright); display: flex; align-items: center; gap: 5px; cursor: pointer;">
                   <input id="chk-sim-bot" type="checkbox" />
-                  Prueba de Sala / Simular Compañero (Bot)
+                  IA Rival / Bot (Funda ciudades y cuarteles)
                 </label>
               </div>
               <div id="multi-player-list" class="player-list"></div>
@@ -1068,9 +1179,28 @@ git push -u origin main</pre>
             </div>
           </div>
         </div>
+
+        <!-- Banners de Reaparición (30s) y Modo Espectador -->
+        <div id="pvp-respawn-banner" class="pvp-banner" role="status" aria-live="polite"></div>
+        <div id="pvp-spectator-banner" class="pvp-banner" role="status" aria-live="polite"></div>
+
+        <!-- Modal de Victoria / Derrota Fin de Partida -->
+        <div id="pvp-match-modal" class="aoe-modal" role="dialog" aria-modal="true" aria-labelledby="pvp-outcome-title">
+          <div id="pvp-match-card" class="modal-card">
+            <div class="modal-head" style="justify-content:center;">
+              <h2 class="modal-title" style="font-size:13px;">Fin de la Partida</h2>
+            </div>
+            <div id="pvp-outcome-title" class="pvp-outcome-title win">¡HAS GANADO!</div>
+            <p id="pvp-outcome-sub" class="modal-text" style="margin-bottom:14px;">Eres el único monarca superviviente.</p>
+            <div class="modal-actions" style="justify-content:center;">
+              <button id="btn-pvp-rematch" class="aoe-btn active-gold" type="button">Jugar Revancha</button>
+              <button id="btn-pvp-leave" class="aoe-btn" type="button">Salir de la Sala</button>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <input id="file-import-input" type="file" accept=".json,application/json" />
+      <input id="file-import-input" type="file" accept=".sav,.json,application/octet-stream,application/json" />
 
       <div id="webgl-fallback">
         <h2 style="font-family: var(--font-display); color: var(--gold-bright); margin: 0 0 8px;">WebGL no disponible</h2>
@@ -1146,6 +1276,8 @@ git push -u origin main</pre>
         tower:        '<path d="M7 20V8h10v12M6 8l6-5 6 5H6z"/>',
         castle:       '<path d="M3 20V9h4v3h10V9h4v11H3zM9 12V6l3-3 3 3v6"/>',
         bridge:       '<path d="M3 16c4-5 14-5 18 0M4 12h16M7 12v7M17 12v7"/>',
+        barracks:     '<path d="M3 20V10l9-6 9 6v10H3z"/><path d="M8 20v-5h8v5M7 7l10 10M17 7L7 17"/>',
+        archery:      '<path d="M4 20V10l8-5 8 5v10H4z"/><circle cx="12" cy="14" r="3"/><path d="M12 8v3"/>',
         fountain:     '<path d="M5 17h14l-2 3H7l-2-3zM12 17V9M9 9c0-3 3-5 3-5s3 2 3 5"/>',
         pine:         '<path d="M12 21v-4M12 3l6 8H6l6-8zm0 6 5 8H7l5-8z"/>',
         oak:          '<path d="M12 21v-6"/><circle cx="12" cy="9" r="5"/><circle cx="8" cy="11" r="3"/><circle cx="16" cy="11" r="3"/>',
@@ -1176,12 +1308,14 @@ git push -u origin main</pre>
           { id: 'cathedral',   kind: 'building', name: 'Catedral',    sub: 'Maravilla',    swatch: '#e0cfa9', size: 2 }
         ],
         murallas: [
-          { id: 'wall',      kind: 'building', name: 'Muralla',   sub: 'Tramo',      swatch: '#8d877f', size: 1 },
-          { id: 'gate',      kind: 'building', name: 'Portón',    sub: 'Arco',       swatch: '#7d6852', size: 1 },
-          { id: 'tower',     kind: 'building', name: 'Torre',     sub: 'Vigilancia', swatch: '#7e786f', size: 1 },
-          { id: 'castle',    kind: 'building', name: 'Castillo',  sub: 'Fortaleza',  swatch: '#968f86', size: 2 },
-          { id: 'bridge',    kind: 'building', name: 'Puente',    sub: 'Cruza agua', swatch: '#8b6844', size: 1 },
-          { id: 'fountain',  kind: 'building', name: 'Fuente',    sub: 'Plaza real', swatch: '#5aa6c9', size: 1 }
+          { id: 'wall',      kind: 'building', name: 'Muralla',      sub: 'Tramo',      swatch: '#8d877f', size: 1 },
+          { id: 'gate',      kind: 'building', name: 'Portón',       sub: 'Arco',       swatch: '#7d6852', size: 1 },
+          { id: 'tower',     kind: 'building', name: 'Torre',        sub: 'Vigilancia', swatch: '#7e786f', size: 1 },
+          { id: 'castle',    kind: 'building', name: 'Castillo',     sub: '+Caballeros',swatch: '#968f86', size: 2 },
+          { id: 'barracks',  kind: 'building', name: 'Cuartel',      sub: '+Soldados',  swatch: '#8a5a3a', size: 2 },
+          { id: 'archery',   kind: 'building', name: 'Galería Tiro', sub: '+Arqueros',  swatch: '#5e7e46', size: 1 },
+          { id: 'bridge',    kind: 'building', name: 'Puente',       sub: 'Cruza agua', swatch: '#8b6844', size: 1 },
+          { id: 'fountain',  kind: 'building', name: 'Fuente',       sub: 'Plaza real', swatch: '#5aa6c9', size: 1 }
         ],
         naturaleza: [
           { id: 'pine',     kind: 'building', name: 'Pino',      sub: 'Conífera',   swatch: '#2d5c33', size: 1 },
@@ -2045,6 +2179,37 @@ git push -u origin main</pre>
           return g;
         },
 
+        barracks(bannerHex) {
+          const g = new THREE.Group();
+          const bMat = getBannerMat(bannerHex);
+          addBox(g, 3.5, 0.24, 3.5, 0, 0.12, 0, MATS.stoneDark);
+          addBox(g, 2.8, 1.45, 2.3, 0, 0.96, -0.2, MATS.stone);
+          addBox(g, 3.05, 0.24, 2.55, 0, 1.78, -0.2, MATS.wood);
+          addCone(g, 1.95, 0.95, 4, 0, 2.38, -0.2, bMat, Math.PI / 4);
+          // Escudos de guarnición y armero frontal
+          addBox(g, 0.85, 0.95, 0.14, 0, 0.70, 0.98, MATS.woodLight);
+          addBox(g, 0.42, 0.48, 0.10, -0.95, 1.05, 0.98, bMat);
+          addBox(g, 0.42, 0.48, 0.10, 0.95, 1.05, 0.98, bMat);
+          // Patio de entrenamiento con maniquí
+          addBox(g, 0.14, 1.05, 0.14, 1.05, 0.72, 1.25, MATS.wood);
+          addBox(g, 0.65, 0.16, 0.14, 1.05, 1.04, 1.25, MATS.straw);
+          attachBannerFlag(g, -1.35, 0.24, 1.25, bMat);
+          return g;
+        },
+
+        archery(bannerHex) {
+          const g = new THREE.Group();
+          const bMat = getBannerMat(bannerHex);
+          addBox(g, 1.75, 0.16, 1.75, 0, 0.08, 0, MATS.woodLight);
+          addBox(g, 1.45, 1.12, 1.05, 0, 0.72, -0.24, MATS.wood);
+          addCone(g, 1.05, 0.72, 4, 0, 1.64, -0.24, bMat, Math.PI / 4);
+          // Diana de tiro al blanco
+          addCyl(g, 0.34, 0.34, 0.14, 10, 0.32, 0.68, 0.56, MATS.straw, Math.PI / 2);
+          addCyl(g, 0.16, 0.16, 0.16, 8, 0.32, 0.68, 0.57, MATS.bannerRed, Math.PI / 2);
+          attachBannerFlag(g, -0.62, 0.16, 0.58, bMat);
+          return g;
+        },
+
         bridge() {
           const g = new THREE.Group();
           addBox(g, 2.04, 0.18, 1.45, 0, 0.44, 0, MATS.woodLight);
@@ -2141,7 +2306,13 @@ git push -u origin main</pre>
         const legL = addBox(g, 0.14, 0.52, 0.14, -0.11, 0.30, 0, MATS.iron);
         const legR = addBox(g, 0.14, 0.52, 0.14, 0.11, 0.30, 0, MATS.iron);
         const armL = addBox(g, 0.13, 0.48, 0.13, -0.30, 0.84, 0, MATS.bannerRed);
-        const armR = addBox(g, 0.13, 0.48, 0.13, 0.30, 0.84, 0, MATS.bannerRed);
+        const armR = new THREE.Group();
+        armR.position.set(0.30, 1.04, 0);
+        addBox(armR, 0.13, 0.48, 0.13, 0, -0.20, 0, MATS.bannerRed);
+        // Espada real en la mano derecha
+        addBox(armR, 0.06, 0.08, 0.18, 0, -0.42, 0.08, MATS.gold);
+        addBox(armR, 0.05, 0.07, 0.72, 0, -0.40, 0.46, MATS.iron);
+        g.add(armR);
         addBox(g, 0.26, 0.26, 0.26, 0, 1.32, 0, MATS.skin);
         addCyl(g, 0.15, 0.13, 0.12, 8, 0, 1.50, 0, MATS.gold);
         const cloak = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.66, 0.05), MATS.bannerRed);
@@ -2149,6 +2320,41 @@ git push -u origin main</pre>
         cloak.rotation.x = 0.16;
         g.add(cloak);
         g.userData.parts = { torso, legL, legR, armL, armR, cloak };
+        return g;
+      }
+
+      function createSoldierMesh(bannerHex, variant = 0) {
+        const g = new THREE.Group();
+        const bMat = getBannerMat(bannerHex);
+        const armorMat = variant === 2 ? MATS.iron : (variant === 1 ? MATS.woodLight : MATS.stone);
+        addBox(g, 0.36, 0.50, 0.22, 0, 0.78, 0, bMat);
+        const legL = addBox(g, 0.12, 0.46, 0.12, -0.09, 0.24, 0, armorMat);
+        const legR = addBox(g, 0.12, 0.46, 0.12, 0.09, 0.24, 0, armorMat);
+        const armL = addBox(g, 0.11, 0.40, 0.11, -0.25, 0.76, 0, armorMat);
+        const armR = addBox(g, 0.11, 0.40, 0.11, 0.25, 0.76, 0.05, armorMat);
+        if (variant === 1) {
+          // Arco de madera
+          addBox(g, 0.05, 0.52, 0.06, 0.28, 0.86, 0.22, MATS.wood);
+        } else {
+          // Escudo y espada
+          addBox(g, 0.06, 0.34, 0.26, -0.32, 0.76, 0.10, bMat);
+          addBox(g, 0.05, 0.52, 0.08, 0.28, 0.90, 0.24, MATS.iron, 0.4, 0, 0);
+        }
+        addBox(g, 0.22, 0.22, 0.22, 0, 1.18, 0, MATS.skin);
+        addBox(g, 0.26, 0.14, 0.26, 0, 1.32, 0, MATS.iron);
+        if (variant === 2) addBox(g, 0.08, 0.14, 0.18, 0, 1.44, 0, bMat);
+        const cloak = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.52, 0.05), bMat);
+        cloak.position.set(0, 0.72, -0.14);
+        cloak.rotation.x = 0.16;
+        g.add(cloak);
+        const isFriendly = String(bannerHex || '').toLowerCase() === String(localProfile.color || '').toLowerCase();
+        const hpBar = new THREE.Mesh(
+          new THREE.BoxGeometry(0.62, 0.08, 0.08),
+          new THREE.MeshBasicMaterial({ color: isFriendly ? 0x44d862 : 0xe63930 })
+        );
+        hpBar.position.set(0, 1.66, 0);
+        g.add(hpBar);
+        g.userData.parts = { legL, legR, armL, armR, hpBar };
         return g;
       }
 
@@ -2660,6 +2866,59 @@ git push -u origin main</pre>
         document.getElementById('stat-villagers').textContent = `Aldeanos: ${villagers.length}`;
       }
 
+      const BUILDING_MAX_HP = {
+        castle: 600, town_center: 520, cathedral: 480, tower: 340, barracks: 320,
+        wall: 300, gate: 280, archery: 240, blacksmith: 220, market: 210,
+        mill: 190, bridge: 180, house_a: 160, house_b: 160, fountain: 140,
+        orchard: 120, banner: 100, pine: 90, oak: 90, palm: 90, rocks: 120
+      };
+      function getBuildingMaxHp(type) {
+        return BUILDING_MAX_HP[type] || 150;
+      }
+
+      function ensureBuildingHpBar(rec) {
+        if (!rec) return;
+        const ratio = Math.max(0.04, Math.min(1, rec.hp / rec.maxHp));
+        if (rec.hp >= rec.maxHp) {
+          if (rec.hpBarGroup) rec.hpBarGroup.visible = false;
+          return;
+        }
+        if (!rec.hpBarGroup) {
+          const g = new THREE.Group();
+          const offset = rec.size === 2 ? TILE_SIZE * 0.5 : 0;
+          const anchor = gridToWorld(rec.gx, rec.gz);
+          const posY = tileSurfaceY(rec.gx, rec.gz) + (rec.size === 2 ? 4.4 : 3.2);
+          g.position.set(anchor.x + offset, posY, anchor.z + offset);
+          const bg = new THREE.Mesh(
+            new THREE.BoxGeometry(1.5, 0.14, 0.14),
+            new THREE.MeshBasicMaterial({ color: 0x1e140e })
+          );
+          const isFriendly = String(rec.bannerColor || '').toLowerCase() === String(localProfile.color || '').toLowerCase();
+          const fg = new THREE.Mesh(
+            new THREE.BoxGeometry(1.42, 0.10, 0.16),
+            new THREE.MeshBasicMaterial({ color: isFriendly ? 0x4cd468 : 0xe63930 })
+          );
+          g.add(bg, fg);
+          buildingGroup.add(g);
+          rec.hpBarGroup = g;
+          rec.hpBarFill = fg;
+        }
+        rec.hpBarGroup.visible = true;
+        rec.hpBarFill.scale.x = ratio;
+      }
+
+      function damageBuilding(rec, dmg, skipNetwork = false) {
+        if (!rec || !buildings.has(rec.uid)) return false;
+        rec.hp = Math.max(0, rec.hp - dmg);
+        ensureBuildingHpBar(rec);
+        if (rec.hp <= 0) {
+          removeBuildingById(rec.uid, skipNetwork);
+          showToast(`¡${ITEM_MAP[rec.type]?.name || 'Edificio'} derrumbado!`);
+          return true;
+        }
+        return false;
+      }
+
       function placeBuilding(opts) {
         const {
           type, gx, gz, rotSteps = 0,
@@ -2667,6 +2926,7 @@ git push -u origin main</pre>
           ownerId = localProfile.id,
           bannerColor = localProfile.color,
           cityName = null,
+          hp = null,
           skipNetwork = false
         } = opts;
 
@@ -2717,15 +2977,19 @@ git push -u origin main</pre>
         buildingGroup.add(hitMesh);
         buildingColliders.push(hitMesh);
 
+        const maxHp = getBuildingMaxHp(type);
+        const initialHp = (typeof hp === 'number' && hp > 0) ? Math.min(maxHp, hp) : maxHp;
         const assignedCityName = cityName || ((type === 'town_center' || type === 'castle') ? CITY_NAMES[nextCityIdx % CITY_NAMES.length] : null);
         const record = {
           uid, type, gx, gz, size, rotSteps,
           ownerId, bannerColor,
           cityName: assignedCityName,
+          hp: initialHp, maxHp, hpBarGroup: null, hpBarFill: null,
           mesh, hitMesh, cells
         };
         buildings.set(uid, record);
         cells.forEach((c) => occupancy.set(tileKey(c.gx, c.gz), uid));
+        if (record.hp < record.maxHp) ensureBuildingHpBar(record);
 
         if (type === 'blacksmith') {
           smokePuffs.push({ x: posX - 0.45, y: posY + 1.95, z: posZ - 0.42, timer: 0 });
@@ -2760,6 +3024,7 @@ git push -u origin main</pre>
         });
         buildingGroup.remove(rec.mesh);
         buildingGroup.remove(rec.hitMesh);
+        if (rec.hpBarGroup) buildingGroup.remove(rec.hpBarGroup);
         const idx = buildingColliders.indexOf(rec.hitMesh);
         if (idx >= 0) buildingColliders.splice(idx, 1);
         rec.hitMesh.geometry.dispose();
@@ -3159,6 +3424,28 @@ git push -u origin main</pre>
             g.gain.exponentialRampToValueAtTime(0.001, now + 0.10);
             osc.connect(g); g.connect(this.master);
             osc.start(now); osc.stop(now + 0.11);
+          } else if (type === 'sword') {
+            this.playNoiseBurst(0.11, 2100, 1.6, 0.16);
+            const osc = this.ctx.createOscillator();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(620, now);
+            osc.frequency.exponentialRampToValueAtTime(190, now + 0.11);
+            const g = this.ctx.createGain();
+            g.gain.setValueAtTime(0.10, now);
+            g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+            osc.connect(g); g.connect(this.master);
+            osc.start(now); osc.stop(now + 0.12);
+          } else if (type === 'hit' || type === 'hurt') {
+            this.playNoiseBurst(0.09, type === 'hurt' ? 280 : 900, 1.0, 0.18);
+            const osc = this.ctx.createOscillator();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(type === 'hurt' ? 140 : 280, now);
+            osc.frequency.exponentialRampToValueAtTime(type === 'hurt' ? 55 : 95, now + 0.10);
+            const g = this.ctx.createGain();
+            g.gain.setValueAtTime(0.16, now);
+            g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+            osc.connect(g); g.connect(this.master);
+            osc.start(now); osc.stop(now + 0.12);
           }
         }
       }
@@ -3177,9 +3464,17 @@ git push -u origin main</pre>
           this.remoteCursors = new Map(); // playerId -> { mesh, labelEl, name, platform, color, gx, gz, lastSeen }
           this.botEnabled = false;
           this.botTimer = null;
-          this.botState = { id: 'bot_comp', name: 'Sir Aldric (Bot)', platform: 'WEB', color: '#285da8', gx: 98, gz: 96, step: 0 };
+          this.botState = {
+            id: 'bot_comp', name: 'IA Reino Rival', platform: 'WEB',
+            color: '#b3342c', gx: 212, gz: 212,
+            cityGx: null, cityGz: null, step: 0
+          };
           this.serverInfo = null;
           this.initDefaultWsUrl();
+        }
+
+        isMultiplayerActive() {
+          return Boolean(this.roomCode);
         }
 
         initDefaultWsUrl() {
@@ -3229,21 +3524,104 @@ git push -u origin main</pre>
             bList.push({
               uid: b.uid, type: b.type, gx: b.gx, gz: b.gz,
               rotSteps: b.rotSteps, ownerId: b.ownerId,
-              bannerColor: b.bannerColor, cityName: b.cityName
+              bannerColor: b.bannerColor, cityName: b.cityName,
+              hp: b.hp, maxHp: b.maxHp
             });
           });
           return {
-            version: 4,
+            version: 5,
+            seed: 4219,
+            gameMode: combatState.mode,
+            kingHp: combatState.hp,
+            kingKills: combatState.kills,
+            kingX: kingState.x,
+            kingZ: kingState.z,
+            profileName: localProfile.name,
+            profileColor: localProfile.color,
             buildings: bList,
             terrainDiffs: Array.from(modifiedTiles.values()),
             removedWild: Array.from(removedWildTiles)
           };
         }
 
+        encodeSavFileBytes() {
+          const snap = this.serializeWorldSnapshot();
+          const jsonBytes = new TextEncoder().encode(JSON.stringify(snap));
+          const out = new Uint8Array(32 + jsonBytes.length);
+          const dv = new DataView(out.buffer);
+          const magic = 'RDBSAV01';
+          for (let i = 0; i < 8; i++) out[i] = magic.charCodeAt(i);
+          out[8] = 1; // format version
+          out[9] = combatState.mode === 'combat' ? 1 : 0;
+          const colorIdx = Math.max(0, PLAYER_COLORS.findIndex((c) => c.hex === localProfile.color));
+          out[10] = colorIdx;
+          out[11] = 0;
+          dv.setUint32(12, snap.seed >>> 0, true);
+          dv.setFloat32(16, Number(kingState.x) || 0, true);
+          dv.setFloat32(20, Number(kingState.z) || 0, true);
+          dv.setUint16(24, Math.max(0, Math.min(65535, Math.round(combatState.hp))), true);
+          dv.setUint16(26, Math.max(0, Math.min(65535, Math.round(combatState.kills))), true);
+          dv.setUint32(28, jsonBytes.length >>> 0, true);
+          out.set(jsonBytes, 32);
+          return out;
+        }
+
+        parseSavOrJsonBuffer(arrayBuf) {
+          const bytes = new Uint8Array(arrayBuf);
+          if (bytes.length >= 32) {
+            const sig = String.fromCharCode(
+              bytes[0], bytes[1], bytes[2], bytes[3],
+              bytes[4], bytes[5], bytes[6], bytes[7]
+            );
+            if (sig === 'RDBSAV01') {
+              const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+              const modeByte = bytes[9];
+              const colorIdx = bytes[10] % PLAYER_COLORS.length;
+              const kx = dv.getFloat32(16, true);
+              const kz = dv.getFloat32(20, true);
+              const hp = dv.getUint16(24, true);
+              const kills = dv.getUint16(26, true);
+              const len = dv.getUint32(28, true);
+              const jsonSlice = bytes.subarray(32, Math.min(bytes.length, 32 + len));
+              const snap = JSON.parse(new TextDecoder().decode(jsonSlice));
+              if (!snap.gameMode) snap.gameMode = modeByte === 1 ? 'combat' : 'peaceful';
+              if (snap.kingHp === undefined) snap.kingHp = hp;
+              if (snap.kingKills === undefined) snap.kingKills = kills;
+              if (snap.kingX === undefined) snap.kingX = kx;
+              if (snap.kingZ === undefined) snap.kingZ = kz;
+              if (!snap.profileColor) snap.profileColor = PLAYER_COLORS[colorIdx].hex;
+              return snap;
+            }
+          }
+          return JSON.parse(new TextDecoder().decode(bytes));
+        }
+
         applyWorldSnapshot(snap) {
           if (!snap) return;
           isRemoteUpdate = true;
           try {
+            if (snap.gameMode === 'combat' || snap.gameMode === 'peaceful') {
+              setGameMode(snap.gameMode, true);
+            }
+            if (typeof snap.kingHp === 'number') combatState.hp = Math.max(1, Math.min(combatState.maxHp, snap.kingHp));
+            if (typeof snap.kingKills === 'number') combatState.kills = Math.max(0, snap.kingKills);
+            if (typeof snap.kingX === 'number' && typeof snap.kingZ === 'number') {
+              kingState.x = THREE.MathUtils.clamp(snap.kingX, -HALF_WORLD + 6, HALF_WORLD - 6);
+              kingState.z = THREE.MathUtils.clamp(snap.kingZ, -HALF_WORLD + 6, HALF_WORLD - 6);
+            }
+            if (snap.profileColor) {
+              localProfile.color = snap.profileColor;
+              renderColorPickers('start-colors');
+              renderColorPickers('multi-colors');
+            }
+            if (snap.profileName) {
+              localProfile.name = String(snap.profileName).slice(0, 16);
+              document.getElementById('start-name').value = localProfile.name;
+              document.getElementById('multi-name').value = localProfile.name;
+            }
+            updateCombatHUD();
+
+            clearSoldiersAndBolts();
             clearAllBuildings(true);
             buildEmptyBiomeWorld(true);
             restoreAllWildProps();
@@ -3282,9 +3660,12 @@ git push -u origin main</pre>
                 placeBuilding({
                   type: b.type, gx: b.gx, gz: b.gz, rotSteps: b.rotSteps || 0,
                   uid: b.uid, ownerId: b.ownerId, bannerColor: b.bannerColor,
-                  cityName: b.cityName, skipNetwork: true
+                  cityName: b.cityName, hp: b.hp, skipNetwork: true
                 });
               });
+            }
+            if (!this.roomCode && combatState.mode === 'combat') {
+              setGameMode('peaceful', true);
             }
           } finally {
             isRemoteUpdate = false;
@@ -3327,6 +3708,7 @@ git push -u origin main</pre>
               ws.send(JSON.stringify({
                 type: 'join_room',
                 roomCode: this.roomCode,
+                gameMode: combatState.mode,
                 player: {
                   id: localProfile.id,
                   name: localProfile.name,
@@ -3395,6 +3777,11 @@ git push -u origin main</pre>
           this.players.clear();
           this.clearRemoteCursors();
           this.setSimBot(false);
+          resetPvpState();
+          if (!silent && combatState.mode === 'combat') {
+            setGameMode('peaceful', true);
+            showToast('Modo Pacífico restaurado (el combate solo está activo en Multijugador / IA)');
+          }
           this.updateUI();
           if (!silent) showToast('Has salido de la sala');
         }
@@ -3410,24 +3797,45 @@ git push -u origin main</pre>
 
         handleMessage(msg, source = 'bc') {
           if (!msg || !msg.type) return;
-          if (msg.senderId === localProfile.id) return;
+          const serverAuth = (source === 'ws');
+          if (!serverAuth && msg.senderId === localProfile.id) return;
 
           if (msg.type === 'room_roster' && Array.isArray(msg.players)) {
+            if (msg.yourSlot) pvpState.yourSlot = msg.yourSlot;
+            if (msg.gameMode === 'combat' || msg.gameMode === 'peaceful') {
+              setGameMode(msg.gameMode, true);
+            }
             msg.players.forEach((p) => {
               if (!p || !p.id) return;
               this.players.set(p.id, {
                 id: p.id,
+                slot: p.slot || 0,
                 name: p.name || 'Jugador',
                 platform: p.platform || 'WEB',
                 color: p.color || '#285da8',
                 role: p.id === localProfile.id ? 'Tú' : 'Conectado'
               });
               if (p.id !== localProfile.id && p.x !== undefined && p.z !== undefined) {
-                this.updateRemoteCursor(p.id, p.name, p.color, p.x, p.z, p.platform || 'WEB');
+                this.updateRemoteCursor(p.id, p.name, p.color, p.x, p.z, p.platform || 'WEB', {
+                  king: Boolean(p.king),
+                  mounted: Boolean(p.mounted),
+                  yaw: Number(p.yaw) || 0,
+                  hp: p.hp ?? 100,
+                  aliveState: p.aliveState ?? 0,
+                  respawnSec: p.respawnSec ?? 0
+                });
               }
             });
+            if (msg.matchState && msg.matchState.ended) {
+              pvpState.matchEnded = true;
+              pvpState.winnerId = msg.matchState.winnerId || '';
+              pvpState.winnerName = msg.matchState.winnerName || 'Jugador';
+              pvpState.totalPlayers = msg.matchState.totalPlayers || this.players.size;
+              updatePvpOverlays();
+            }
             this.updateUI();
           } else if (msg.type === 'join_room' && msg.player) {
+            if (msg.player.id === localProfile.id) return;
             const plat = msg.player.platform || 'WEB';
             this.players.set(msg.player.id, { ...msg.player, platform: plat, role: 'Conectado' });
             showToast(`${msg.player.name || 'Aliado'} [${plat}] se unió a la sala`);
@@ -3495,7 +3903,12 @@ git push -u origin main</pre>
           } else if (msg.type === 'clear_world') {
             isRemoteUpdate = true;
             try { clearAllBuildings(true); } finally { isRemoteUpdate = false; }
+          } else if (msg.type === 'set_game_mode') {
+            if (msg.senderId === localProfile.id) return;
+            setGameMode(msg.gameMode === 'combat' ? 'combat' : 'peaceful', true);
+            showToast(msg.gameMode === 'combat' ? 'Sala en Modo Peleas' : 'Sala en Modo Pacífico');
           } else if (msg.type === 'cursor_move') {
+            if (msg.senderId === localProfile.id) return;
             const plat = msg.platform || this.players.get(msg.senderId)?.platform || 'WEB';
             if (this.players.has(msg.senderId)) {
               const pr = this.players.get(msg.senderId);
@@ -3503,11 +3916,174 @@ git push -u origin main</pre>
               if (msg.color) pr.color = msg.color;
               pr.platform = plat;
             }
-            this.updateRemoteCursor(msg.senderId, msg.name, msg.color, msg.x ?? msg.gx, msg.z ?? msg.gz, plat);
+            this.updateRemoteCursor(msg.senderId, msg.name, msg.color, msg.x ?? msg.gx, msg.z ?? msg.gz, plat, {
+              king: Boolean(msg.king),
+              mounted: Boolean(msg.mounted),
+              yaw: typeof msg.yaw === 'number' ? msg.yaw : undefined,
+              hp: msg.hp,
+              aliveState: msg.aliveState,
+              respawnSec: msg.respawnSec,
+              swinging: Boolean(msg.swinging)
+            });
+          } else if (msg.type === 'pvp_attack' && source === 'bc') {
+            if (msg.targetId === localProfile.id && isRealPvpActive() && kingState.active && pvpState.aliveState === 0 && !pvpState.matchEnded) {
+              const dmg = Math.max(10, Math.min(50, Math.floor(Number(msg.dmg) || 25)));
+              combatState.hp = Math.max(0, combatState.hp - dmg);
+              audioEngine.playSfx('hurt');
+              updateCombatHUD();
+              showToast(`${msg.attackerName || 'Rival'} te golpeó (-${dmg} HP)`);
+              if (combatState.hp <= 0) handleLocalBcPvpDeath(msg.attackerName || 'Rival');
+            }
+          } else if (msg.type === 'pvp_hit') {
+            if (msg.targetId === localProfile.id) {
+              combatState.hp = Math.max(0, Math.min(100, Number(msg.targetHp ?? 0)));
+              audioEngine.playSfx('hurt');
+              updateCombatHUD();
+              showToast(`${msg.attackerName || 'Rey rival'} te golpeó (-${msg.dmg || 25} HP)`);
+            } else {
+              if (msg.attackerId === localProfile.id) audioEngine.playSfx('hit');
+              const rc = this.remoteCursors.get(msg.targetId);
+              if (rc) {
+                rc.hp = Math.max(0, Math.min(100, Number(msg.targetHp ?? rc.hp)));
+                this.refreshRemoteCursorVisuals(rc);
+              }
+            }
+          } else if (msg.type === 'pvp_player_state') {
+            if (msg.playerId === localProfile.id) {
+              const prevSt = pvpState.aliveState;
+              pvpState.aliveState = Number(msg.aliveState ?? 0);
+              pvpState.respawnSec = Number(msg.respawnSec ?? 0);
+              if (msg.respawnSec) pvpState.respawnDeadline = performance.now() + msg.respawnSec * 1000;
+              if (msg.tcCount !== undefined) pvpState.tcCount = Number(msg.tcCount);
+              if (typeof msg.hp === 'number') combatState.hp = Math.max(0, Math.min(100, msg.hp));
+              if (pvpState.aliveState !== 0 && kingState.active) {
+                toggleKingMode(false);
+              }
+              if (prevSt === 1 && pvpState.aliveState === 0) {
+                const gw = gridToWorld(Number(msg.x ?? 192), Number(msg.z ?? 192));
+                kingState.x = gw.x;
+                kingState.z = gw.z;
+                combatState.hp = 100;
+                toggleKingMode(true);
+                audioEngine.playSfx('city_found');
+                showToast('¡Tu Rey ha reaparecido en tu Centro Urbano!');
+              } else if (prevSt !== 2 && pvpState.aliveState === 2) {
+                audioEngine.playSfx('hurt');
+                showToast('Sin Centros Urbanos · Has pasado a Modo Espectador');
+              } else if (prevSt === 0 && pvpState.aliveState === 1) {
+                audioEngine.playSfx('hurt');
+                showToast('Has caído en combate · Esperando 30s para reaparecer');
+              }
+              updateCombatHUD();
+              updatePvpOverlays();
+            } else {
+              const rc = this.remoteCursors.get(msg.playerId);
+              if (rc) {
+                if (typeof msg.hp === 'number') rc.hp = msg.hp;
+                if (msg.aliveState !== undefined) rc.aliveState = Number(msg.aliveState);
+                if (msg.respawnSec !== undefined) rc.respawnSec = Number(msg.respawnSec);
+                if (msg.king !== undefined) rc.king = Boolean(msg.king);
+                if (msg.x !== undefined && msg.z !== undefined) {
+                  rc.gx = Number(msg.x);
+                  rc.gz = Number(msg.z);
+                  const w = gridToWorld(rc.gx, rc.gz);
+                  rc.mesh.position.set(w.x, tileSurfaceY(Math.round(rc.gx), Math.round(rc.gz)) + 0.08, w.z);
+                }
+                this.refreshRemoteCursorVisuals(rc);
+              }
+              if (source === 'bc') evaluateBcMatchEnd();
+            }
+          } else if (msg.type === 'match_end') {
+            pvpState.matchEnded = true;
+            pvpState.winnerId = msg.winnerId || '';
+            pvpState.winnerName = msg.winnerName || 'Monarca';
+            pvpState.totalPlayers = Number(msg.totalPlayers || this.players.size || 2);
+            if (kingState.active && pvpState.aliveState !== 0) toggleKingMode(false);
+            audioEngine.playSfx(pvpState.winnerId === localProfile.id ? 'city_found' : 'demolish');
+            updatePvpOverlays();
+          } else if (msg.type === 'match_rematch') {
+            resetPvpState();
+            combatState.hp = combatState.maxHp;
+            if (Array.isArray(msg.players)) {
+              msg.players.forEach((p) => {
+                const rc = this.remoteCursors.get(p.id);
+                if (rc) {
+                  rc.hp = 100;
+                  rc.aliveState = 0;
+                  rc.respawnSec = 0;
+                  this.refreshRemoteCursorVisuals(rc);
+                }
+              });
+            }
+            updateCombatHUD();
+            updatePvpOverlays();
+            showToast('¡Nueva revancha iniciada!');
           }
         }
 
-        updateRemoteCursor(playerId, name, color, gx, gz, platform = 'WEB') {
+        createRemoteKingVisual(colorHex) {
+          const kingVis = createKingMesh();
+          const bMat = getBannerMat(colorHex || '#285da8');
+          const kp = kingVis.userData.parts;
+          if (kp.torso) kp.torso.material = bMat;
+          if (kp.armL) kp.armL.material = bMat;
+          if (kp.cloak) kp.cloak.material = bMat;
+          if (kp.armR && kp.armR.children[0]) kp.armR.children[0].material = bMat;
+
+          const horseVis = createHorseMesh();
+          if (horseVis.children[1]) horseVis.children[1].material = bMat;
+
+          const hpBg = new THREE.Mesh(
+            new THREE.BoxGeometry(1.02, 0.12, 0.08),
+            new THREE.MeshBasicMaterial({ color: 0x1a1410 })
+          );
+          hpBg.position.set(0, 2.35, 0);
+          const hpFill = new THREE.Mesh(
+            new THREE.BoxGeometry(0.96, 0.09, 0.09),
+            new THREE.MeshBasicMaterial({ color: 0xe63930 })
+          );
+          hpFill.position.set(0, 2.35, 0);
+
+          const wrap = new THREE.Group();
+          wrap.add(horseVis, kingVis, hpBg, hpFill);
+          return { wrap, kingVis, horseVis, hpBg, hpFill };
+        }
+
+        refreshRemoteCursorVisuals(entry) {
+          if (!entry) return;
+          if (entry.aliveState === 2) {
+            entry.mesh.visible = false;
+            entry.labelEl.style.display = 'none';
+            return;
+          }
+          entry.mesh.visible = true;
+          const showKing = Boolean(entry.king && entry.aliveState === 0);
+          if (entry.beam) entry.beam.visible = !showKing;
+          if (entry.ring) entry.ring.visible = true;
+          if (entry.kingVisual) {
+            entry.kingVisual.wrap.visible = showKing;
+            if (showKing) {
+              entry.kingVisual.horseVis.visible = Boolean(entry.mounted);
+              entry.kingVisual.kingVis.position.y = entry.mounted ? 0.72 : 0;
+              entry.kingVisual.kingVis.rotation.y = entry.yaw || 0;
+              entry.kingVisual.horseVis.rotation.y = entry.yaw || 0;
+              const hpFrac = Math.max(0.04, Math.min(1, (entry.hp ?? 100) / 100));
+              entry.kingVisual.hpFill.scale.x = hpFrac;
+              const yOff = entry.mounted ? 2.85 : 2.15;
+              entry.kingVisual.hpBg.position.y = yOff;
+              entry.kingVisual.hpFill.position.y = yOff;
+            }
+          }
+          if (entry.aliveState === 1) {
+            entry.labelEl.textContent = `[${entry.platform}] ${entry.name} (${entry.respawnSec || 30}s)`;
+          } else if (showKing) {
+            entry.labelEl.textContent = `[${entry.platform}] ♔ ${entry.name} ♥${entry.hp ?? 100}`;
+          } else {
+            entry.labelEl.textContent = `[${entry.platform}] ${entry.name}`;
+          }
+        }
+
+        updateRemoteCursor(playerId, name, color, gx, gz, platform = 'WEB', opts = {}) {
           const cgx = Math.max(0, Math.min(GRID_SIZE - 1, Number(gx) || 0));
           const cgz = Math.max(0, Math.min(GRID_SIZE - 1, Number(gz) || 0));
           let entry = this.remoteCursors.get(playerId);
@@ -3523,7 +4099,9 @@ git push -u origin main</pre>
               new THREE.MeshBasicMaterial({ color: new THREE.Color(color || '#285da8'), transparent: true, opacity: 0.7 })
             );
             beam.position.y = 1.6;
-            g.add(ring, beam);
+            const kingVisual = this.createRemoteKingVisual(color || '#285da8');
+            kingVisual.wrap.visible = false;
+            g.add(ring, beam, kingVisual.wrap);
             remoteCursorGroup.add(g);
 
             const labelEl = document.createElement('div');
@@ -3531,17 +4109,39 @@ git push -u origin main</pre>
             labelEl.style.borderColor = color || '#285da8';
             document.getElementById('remote-labels').appendChild(labelEl);
 
-            entry = { mesh: g, labelEl, name, platform, color, gx: cgx, gz: cgz, lastSeen: performance.now() };
+            entry = {
+              mesh: g, ring, beam, kingVisual, labelEl,
+              name, platform, color: color || '#285da8',
+              gx: cgx, gz: cgz, yaw: 0, walkPhase: 0,
+              king: false, mounted: false, hp: 100, aliveState: 0, respawnSec: 0, swingTimer: 0,
+              lastSeen: performance.now()
+            };
             this.remoteCursors.set(playerId, entry);
           }
+          const md = Math.hypot(cgx - entry.gx, cgz - entry.gz);
+          if (md > 0.02 && opts.yaw === undefined) {
+            entry.yaw = Math.atan2(cgx - entry.gx, cgz - entry.gz);
+          } else if (typeof opts.yaw === 'number') {
+            entry.yaw = opts.yaw;
+          }
+          if (md > 0.01) entry.walkPhase += md * 3.0;
           entry.gx = cgx;
           entry.gz = cgz;
-          entry.name = name || entry.name || 'Aliado';
-          entry.platform = platform || entry.platform || 'WEB';
-          entry.labelEl.textContent = `[${entry.platform}] ${entry.name}`;
+          if (name) entry.name = name;
+          if (platform) entry.platform = platform;
+          if (color) entry.color = color;
+          if (opts.king !== undefined) entry.king = Boolean(opts.king);
+          if (opts.mounted !== undefined) entry.mounted = Boolean(opts.mounted);
+          if (typeof opts.hp === 'number') entry.hp = opts.hp;
+          if (opts.aliveState !== undefined) entry.aliveState = Number(opts.aliveState);
+          if (opts.respawnSec !== undefined) entry.respawnSec = Number(opts.respawnSec);
+          if (opts.swinging && entry.swingTimer <= 0.05) entry.swingTimer = 0.28;
           entry.lastSeen = performance.now();
-          const w = gridToWorld(Math.round(cgx), Math.round(cgz));
-          entry.mesh.position.set(w.x, tileSurfaceY(Math.round(cgx), Math.round(cgz)) + 0.08, w.z);
+
+          const wx = (cgx - GRID_SIZE / 2 + 0.5) * TILE_SIZE;
+          const wz = (cgz - GRID_SIZE / 2 + 0.5) * TILE_SIZE;
+          entry.mesh.position.set(wx, sampleTerrainHeightAtWorld(wx, wz) + 0.04, wz);
+          this.refreshRemoteCursorVisuals(entry);
         }
 
         removeRemoteCursor(playerId) {
@@ -3556,6 +4156,10 @@ git push -u origin main</pre>
           Array.from(this.remoteCursors.keys()).forEach((id) => this.removeRemoteCursor(id));
         }
 
+        getRivalBotColor() {
+          return String(localProfile.color).toLowerCase() === '#b3342c' ? '#285da8' : '#b3342c';
+        }
+
         setSimBot(enabled) {
           this.botEnabled = enabled;
           const chk = document.getElementById('chk-sim-bot');
@@ -3564,12 +4168,18 @@ git push -u origin main</pre>
 
           if (enabled) {
             if (!this.roomCode) this.createRoom();
+            const isCombat = combatState.mode === 'combat';
+            this.botState.color = this.getRivalBotColor();
+            this.botState.name = isCombat ? 'IA Reino Rival' : 'Sir Aldric (Bot)';
+            this.botState.cityGx = null;
+            this.botState.cityGz = null;
             this.players.set(this.botState.id, {
-              id: this.botState.id, name: this.botState.name, platform: 'VITA', color: this.botState.color, role: 'Simulado'
+              id: this.botState.id, name: this.botState.name, platform: 'WEB',
+              color: this.botState.color, role: isCombat ? 'IA Rival' : 'Aliado Bot'
             });
-            this.botState.gx = Math.max(12, Math.min(GRID_SIZE - 12, camState.gx + 5));
-            this.botState.gz = Math.max(12, Math.min(GRID_SIZE - 12, camState.gz - 3));
-            this.botTimer = setInterval(() => this.stepSimBot(), 1900);
+            this.botState.gx = Math.max(18, Math.min(GRID_SIZE - 18, camState.gx + 20));
+            this.botState.gz = Math.max(18, Math.min(GRID_SIZE - 18, camState.gz - 18));
+            this.botTimer = setInterval(() => this.stepSimBot(), 1800);
             this.stepSimBot();
           } else {
             this.players.delete(this.botState.id);
@@ -3581,24 +4191,92 @@ git push -u origin main</pre>
         stepSimBot() {
           if (!this.botEnabled) return;
           const b = this.botState;
-          const plan = ['house_a', 'pine', 'wall', 'house_b', 'orchard', 'tower', 'fountain'];
-          const itemType = plan[b.step % plan.length];
-          b.gx = Math.max(8, Math.min(GRID_SIZE - 8, b.gx + ((b.step % 3) - 1) * 2));
-          b.gz = Math.max(8, Math.min(GRID_SIZE - 8, b.gz + (((b.step + 1) % 3) - 1) * 2));
+          const isRival = combatState.mode === 'combat';
+          b.color = this.getRivalBotColor();
+          b.name = isRival ? 'IA Reino Rival' : 'Sir Aldric (Bot)';
 
+          // Comprobar si la IA ya tiene un Centro Urbano en pie
+          let cityRec = null;
+          let milCount = 0;
+          buildings.forEach((rec) => {
+            if (rec.ownerId === b.id || rec.bannerColor.toLowerCase() === b.color.toLowerCase()) {
+              if (rec.type === 'town_center') cityRec = rec;
+              if (rec.type === 'barracks' || rec.type === 'archery' || rec.type === 'castle') milCount++;
+            }
+          });
+          if (cityRec) {
+            b.cityGx = cityRec.gx;
+            b.cityGz = cityRec.gz;
+          } else {
+            b.cityGx = null;
+            b.cityGz = null;
+          }
+
+          let itemType = null;
+          let targetGx = b.gx;
+          let targetGz = b.gz;
+
+          if (!b.cityGx) {
+            // Fase 1: Explorar terreno seco a ~18-26 casillas y fundar ciudad IA
+            const baseGx = kingState.active ? worldToGrid(kingState.x, kingState.z).gx : camState.gx;
+            const baseGz = kingState.active ? worldToGrid(kingState.x, kingState.z).gz : camState.gz;
+            for (let attempt = 0; attempt < 18; attempt++) {
+              const ang = (b.step * 0.85) + attempt * 0.35;
+              const dist = 18 + (attempt % 9);
+              const cx = Math.max(10, Math.min(GRID_SIZE - 12, Math.round(baseGx + Math.cos(ang) * dist)));
+              const cz = Math.max(10, Math.min(GRID_SIZE - 12, Math.round(baseGz + Math.sin(ang) * dist)));
+              if (canPlaceAt('town_center', cx, cz)) {
+                targetGx = cx; targetGz = cz; itemType = 'town_center';
+                break;
+              }
+            }
+          } else {
+            // Fase 2: Construir aldea y edificios militares alrededor de su ciudad
+            const plan = isRival
+              ? (milCount < 2 ? ['barracks', 'archery', 'house_a', 'barracks', 'tower'] : ['house_a', 'tower', 'barracks', 'archery', 'wall', 'house_b'])
+              : ['house_a', 'pine', 'wall', 'house_b', 'orchard', 'tower', 'fountain'];
+            const desired = plan[b.step % plan.length];
+            const offsets = [[4, 0], [-4, 0], [0, 4], [0, -4], [4, 4], [-4, 4], [5, -3], [-5, -3], [6, 1], [-6, 1], [2, 6], [-2, -6]];
+            for (let i = 0; i < offsets.length; i++) {
+              const off = offsets[(b.step + i) % offsets.length];
+              const cx = Math.max(8, Math.min(GRID_SIZE - 10, b.cityGx + off[0]));
+              const cz = Math.max(8, Math.min(GRID_SIZE - 10, b.cityGz + off[1]));
+              if (canPlaceAt(desired, cx, cz)) {
+                targetGx = cx; targetGz = cz; itemType = desired;
+                break;
+              }
+            }
+          }
+
+          b.gx = targetGx;
+          b.gz = targetGz;
           this.handleMessage({
             type: 'cursor_move',
-            senderId: b.id, name: b.name, platform: 'VITA', color: b.color, gx: b.gx, gz: b.gz
+            senderId: b.id, name: b.name, platform: 'WEB', color: b.color, gx: b.gx, gz: b.gz
           });
 
-          if (canPlaceAt(itemType, b.gx, b.gz)) {
-            this.handleMessage({
-              type: 'place_object',
-              senderId: b.id,
-              objectUid: `bot_${Date.now().toString(36)}_${b.step}`,
-              itemType, gx: b.gx, gz: b.gz, rotSteps: b.step % 4,
-              ownerId: b.id, bannerColor: b.color
+          if (itemType && canPlaceAt(itemType, b.gx, b.gz)) {
+            const placed = placeBuilding({
+              type: itemType, gx: b.gx, gz: b.gz, rotSteps: b.step % 4,
+              ownerId: b.id, bannerColor: b.color, skipNetwork: true
             });
+            if (placed) {
+              this.broadcast({
+                type: 'place_object',
+                objectUid: placed.uid,
+                itemType: placed.type,
+                gx: placed.gx, gz: placed.gz, rotSteps: placed.rotSteps,
+                ownerId: placed.ownerId, bannerColor: placed.bannerColor,
+                cityName: placed.cityName
+              });
+              if (itemType === 'town_center') {
+                b.cityGx = placed.gx;
+                b.cityGz = placed.gz;
+                showToast(`${b.name} ha fundado una ciudad rival`);
+              } else if (itemType === 'barracks' || itemType === 'archery') {
+                showToast(`${b.name} construyó ${ITEM_MAP[itemType].name}: ¡tropas en camino!`);
+              }
+            }
           }
           b.step++;
         }
@@ -3608,8 +4286,25 @@ git push -u origin main</pre>
           const now = performance.now();
           this.remoteCursors.forEach((entry, id) => {
             if (now - entry.lastSeen > 18000) { this.removeRemoteCursor(id); return; }
+            if (entry.aliveState === 2) {
+              entry.labelEl.style.display = 'none';
+              return;
+            }
+            if (entry.kingVisual && entry.king && entry.aliveState === 0) {
+              const kp = entry.kingVisual.kingVis.userData.parts;
+              if (entry.swingTimer > 0) {
+                entry.swingTimer = Math.max(0, entry.swingTimer - 0.016);
+                const p = 1 - entry.swingTimer / 0.28;
+                kp.armR.rotation.x = -Math.PI * 0.65 * Math.sin(p * Math.PI);
+              } else {
+                kp.armR.rotation.x = 0;
+              }
+              const st = Math.sin(entry.walkPhase) * 0.45;
+              kp.legL.rotation.x = entry.mounted ? -0.35 : st;
+              kp.legR.rotation.x = entry.mounted ? -0.35 : -st;
+            }
             v.copy(entry.mesh.position);
-            v.y += 2.6;
+            v.y += (entry.king && entry.aliveState === 0) ? (entry.mounted ? 3.2 : 2.5) : 2.6;
             v.project(camera);
             if (v.z > 1 || v.z < -1) {
               entry.labelEl.style.display = 'none';
@@ -3705,6 +4400,341 @@ git push -u origin main</pre>
         walkPhase: 0,
         lastStepHalf: 0
       };
+
+      const combatGroup = new THREE.Group();
+      scene.add(combatGroup);
+
+      const combatState = {
+        mode: 'peaceful', // 'peaceful' | 'combat'
+        hp: 100,
+        maxHp: 100,
+        kills: 0,
+        soldiers: [],
+        bolts: [],
+        swingTimer: 0,
+        spawnTimer: 2.2,
+        towerTimer: 1.3
+      };
+
+      const pvpState = {
+        aliveState: 0, // 0=alive, 1=respawn(30s), 2=spectator
+        respawnSec: 0,
+        respawnDeadline: 0,
+        tcCount: 0,
+        matchEnded: false,
+        winnerId: '',
+        winnerName: '',
+        totalPlayers: 1,
+        yourSlot: 0
+      };
+
+      function countLocalTownCenters() {
+        const lCol = String(localProfile.color || '').toLowerCase();
+        let cnt = 0;
+        buildings.forEach((b) => {
+          const owns = b.ownerId ? b.ownerId === localProfile.id : String(b.bannerColor || '').toLowerCase() === lCol;
+          if (b.type === 'town_center' && owns) {
+            cnt++;
+          }
+        });
+        return cnt;
+      }
+
+      function findFirstLocalTownCenter() {
+        const lCol = String(localProfile.color || '').toLowerCase();
+        let found = null;
+        buildings.forEach((b) => {
+          const owns = b.ownerId ? b.ownerId === localProfile.id : String(b.bannerColor || '').toLowerCase() === lCol;
+          if (!found && b.type === 'town_center' && owns) {
+            found = b;
+          }
+        });
+        return found;
+      }
+
+      function getRealPlayersCount() {
+        if (!networkManager.roomCode) return 1;
+        let cnt = 0;
+        networkManager.players.forEach((p, id) => {
+          if (id !== 'bot_comp') cnt++;
+        });
+        return cnt;
+      }
+
+      function isRealPvpActive() {
+        return combatState.mode === 'combat' && networkManager.isMultiplayerActive() && getRealPlayersCount() >= 2;
+      }
+
+      function resetPvpState() {
+        pvpState.aliveState = 0;
+        pvpState.respawnSec = 0;
+        pvpState.respawnDeadline = 0;
+        pvpState.tcCount = 0;
+        pvpState.matchEnded = false;
+        pvpState.winnerId = '';
+        pvpState.winnerName = '';
+        pvpState.totalPlayers = 1;
+        updatePvpOverlays();
+      }
+
+      function updatePvpOverlays() {
+        const rBan = document.getElementById('pvp-respawn-banner');
+        const sBan = document.getElementById('pvp-spectator-banner');
+        const modal = document.getElementById('pvp-match-modal');
+        const outTitle = document.getElementById('pvp-outcome-title');
+        const outSub = document.getElementById('pvp-outcome-sub');
+        if (!rBan || !sBan || !modal) return;
+
+        const showRespawn = isRealPvpActive() && !pvpState.matchEnded && pvpState.aliveState === 1;
+        const showSpec = isRealPvpActive() && !pvpState.matchEnded && pvpState.aliveState === 2;
+        rBan.classList.toggle('visible', showRespawn);
+        sBan.classList.toggle('visible', showSpec);
+
+        if (showRespawn) {
+          const tcs = networkManager.ws?.readyState === WebSocket.OPEN ? pvpState.tcCount : countLocalTownCenters();
+          rBan.textContent = `HAS CAÍDO · Reapareciendo en ${Math.max(0, Math.ceil(pvpState.respawnSec))}s · Centros Urbanos: ${tcs}`;
+        }
+        if (showSpec) {
+          sBan.textContent = 'MODO ESPECTADOR · Sin Centros Urbanos · Esperando fin de la partida';
+        }
+
+        if (pvpState.matchEnded && isRealPvpActive()) {
+          const won = pvpState.winnerId === localProfile.id;
+          outTitle.textContent = won ? '¡HAS GANADO!' : (pvpState.totalPlayers <= 2 ? 'HAS PERDIDO' : 'FIN DE PARTIDA');
+          outTitle.className = 'pvp-outcome-title ' + (won ? 'win' : 'lose');
+          outSub.textContent = won
+            ? 'Has derrotado a tus rivales. Eres el único monarca en pie.'
+            : `Ganador: ${pvpState.winnerName || 'Monarca rival'} (${pvpState.totalPlayers} jugadores)`;
+          modal.classList.add('open');
+        } else {
+          modal.classList.remove('open');
+        }
+      }
+
+      function handleLocalBcPvpDeath(killerName) {
+        if (networkManager.ws?.readyState === WebSocket.OPEN) return;
+        pvpState.aliveState = 1;
+        pvpState.respawnSec = 30;
+        pvpState.respawnDeadline = performance.now() + 30000;
+        combatState.hp = 0;
+        if (kingState.active) toggleKingMode(false);
+        const tcs = countLocalTownCenters();
+        if (tcs <= 0) {
+          pvpState.aliveState = 2;
+          pvpState.respawnSec = 0;
+        }
+        networkManager.broadcast({
+          type: 'pvp_player_state',
+          playerId: localProfile.id,
+          hp: combatState.hp,
+          aliveState: pvpState.aliveState,
+          respawnSec: Math.ceil(pvpState.respawnSec),
+          king: false
+        });
+        updateCombatHUD();
+        updatePvpOverlays();
+        evaluateBcMatchEnd();
+        showToast(pvpState.aliveState === 2 ? 'Sin Centros Urbanos · Modo Espectador' : `Caíste ante ${killerName} · 30s para reaparecer`);
+      }
+
+      function evaluateBcMatchEnd() {
+        if (networkManager.ws?.readyState === WebSocket.OPEN) return;
+        const realIds = [];
+        networkManager.players.forEach((_p, id) => { if (id !== 'bot_comp') realIds.push(id); });
+        if (realIds.length < 2) return;
+        let eliminated = 0;
+        const aliveList = [];
+        for (const id of realIds) {
+          const st = id === localProfile.id ? pvpState.aliveState : (networkManager.remoteCursors.get(id)?.aliveState ?? 0);
+          if (st === 2) eliminated++;
+          else aliveList.push(id);
+        }
+        if (eliminated >= 1 && aliveList.length === 1 && !pvpState.matchEnded) {
+          const wid = aliveList[0];
+          const wName = wid === localProfile.id ? localProfile.name : (networkManager.players.get(wid)?.name || 'Monarca');
+          pvpState.matchEnded = true;
+          pvpState.winnerId = wid;
+          pvpState.winnerName = wName;
+          pvpState.totalPlayers = realIds.length;
+          networkManager.broadcast({ type: 'match_end', winnerId: wid, winnerName: wName, totalPlayers: realIds.length });
+          updatePvpOverlays();
+        }
+      }
+
+      const swordSlashRing = new THREE.Mesh(
+        new THREE.RingGeometry(1.1, 2.5, 24),
+        new THREE.MeshBasicMaterial({ color: 0xffd260, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+      );
+      swordSlashRing.rotation.x = -Math.PI / 2;
+      swordSlashRing.visible = false;
+      scene.add(swordSlashRing);
+
+      function clearSoldiersAndBolts() {
+        for (const s of combatState.soldiers) combatGroup.remove(s.mesh);
+        combatState.soldiers.length = 0;
+        for (const b of combatState.bolts) combatGroup.remove(b.mesh);
+        combatState.bolts.length = 0;
+      }
+
+      function updateCombatHUD() {
+        const modeEl = document.getElementById('stat-mode');
+        const combatEl = document.getElementById('stat-combat');
+        const atkBtn = document.getElementById('btn-attack');
+        const startBtn = document.getElementById('btn-start-solo');
+        const pCard = document.getElementById('btn-mode-peaceful');
+        const cCard = document.getElementById('btn-mode-combat');
+        const isCombat = combatState.mode === 'combat';
+        if (modeEl) {
+          modeEl.textContent = isCombat ? 'Peleas (Multi)' : 'Pacífico';
+          modeEl.className = isCombat ? 'mode-badge-combat' : 'mode-badge-peace';
+        }
+        if (combatEl) {
+          combatEl.style.display = isCombat ? 'inline' : 'none';
+          combatEl.textContent = `♥${combatState.hp} · ⚔${combatState.kills}`;
+        }
+        if (atkBtn) atkBtn.style.display = isCombat ? 'inline-flex' : 'none';
+        if (startBtn) {
+          startBtn.textContent = isCombat
+            ? 'Multijugador vs IA Rival (Peleas)'
+            : 'Comenzar Un Jugador (Pacífico)';
+        }
+        if (pCard) pCard.classList.toggle('selected-peace', !isCombat);
+        if (cCard) cCard.classList.toggle('selected-combat', isCombat);
+      }
+
+      function setGameMode(nextMode, silent = false) {
+        const onStart = !document.getElementById('start-screen').classList.contains('hidden');
+        if (nextMode === 'combat' && !onStart && !networkManager.isMultiplayerActive()) {
+          combatState.mode = 'peaceful';
+          clearSoldiersAndBolts();
+          updateCombatHUD();
+          if (!silent) showToast('En solitario solo está permitido Pacífico. Crea una sala o activa la IA Rival.');
+          return;
+        }
+        combatState.mode = nextMode === 'combat' ? 'combat' : 'peaceful';
+        if (combatState.mode === 'peaceful') {
+          clearSoldiersAndBolts();
+          combatState.hp = combatState.maxHp;
+          resetPvpState();
+        } else {
+          combatState.spawnTimer = 1.6;
+          if (networkManager.botEnabled) networkManager.setSimBot(true);
+        }
+        updateCombatHUD();
+        updatePvpOverlays();
+        if (!silent && networkManager.isMultiplayerActive()) {
+          networkManager.broadcast({ type: 'set_game_mode', gameMode: combatState.mode });
+        }
+        if (!silent) {
+          audioEngine.playSfx('ui');
+          showToast(combatState.mode === 'combat'
+            ? 'Modo Peleas: pon Cuarteles o Galerías de Tiro para sacar tropas'
+            : 'Modo Pacífico: construcción libre sin combates');
+        }
+      }
+
+      function performKingAttack() {
+        if (pvpState.aliveState !== 0 || pvpState.matchEnded) {
+          showToast(pvpState.aliveState === 2 ? 'Modo Espectador: partida terminada para ti' : 'Esperando reaparición...');
+          return;
+        }
+        if (!kingState.active) {
+          toggleKingMode(true);
+          return;
+        }
+        combatState.swingTimer = 0.28;
+        audioEngine.playSfx('sword');
+        if (networkManager.roomCode) {
+          const fx = kingState.x / TILE_SIZE + GRID_SIZE / 2 - 0.5;
+          const fz = kingState.z / TILE_SIZE + GRID_SIZE / 2 - 0.5;
+          networkManager.broadcast({
+            type: 'cursor_move',
+            name: localProfile.name,
+            platform: 'WEB',
+            color: localProfile.color,
+            king: true,
+            mounted: kingState.mounted,
+            yaw: kingState.yaw,
+            swinging: true,
+            x: fx,
+            z: fz,
+            gx: Math.round(fx),
+            gz: Math.round(fz)
+          });
+        }
+        if (combatState.mode !== 'combat' || !networkManager.isMultiplayerActive()) return;
+
+        let hitAny = 0;
+
+        // Duelo PvP Rey vs Rey SOLO entre jugadores reales en Modo Rey (nunca IA bot)
+        if (isRealPvpActive()) {
+          const ax = kingState.x / TILE_SIZE + GRID_SIZE / 2 - 0.5;
+          const az = kingState.z / TILE_SIZE + GRID_SIZE / 2 - 0.5;
+          networkManager.remoteCursors.forEach((entry, pid) => {
+            if (pid === 'bot_comp') return;
+            if (!entry.king || entry.aliveState !== 0) return;
+            const d = Math.hypot(entry.mesh.position.x - kingState.x, entry.mesh.position.z - kingState.z);
+            if (d <= 5.4) {
+              hitAny++;
+              networkManager.broadcast({
+                type: 'pvp_attack',
+                targetId: pid,
+                attackerName: localProfile.name,
+                attackerX: ax,
+                attackerZ: az,
+                dmg: 25
+              });
+            }
+          });
+        }
+
+        const localCol = String(localProfile.color || '').toLowerCase();
+        let slain = 0;
+        for (let i = combatState.soldiers.length - 1; i >= 0; i--) {
+          const s = combatState.soldiers[i];
+          if (s.color === localCol) continue; // Nunca golpea soldados aliados
+          const dx = s.x - kingState.x;
+          const dz = s.z - kingState.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist <= 4.8) {
+            s.hp -= 30;
+            hitAny++;
+            const push = 1.1;
+            const nx = s.x + (dx / Math.max(0.2, dist)) * push;
+            const nz = s.z + (dz / Math.max(0.2, dist)) * push;
+            s.x = THREE.MathUtils.clamp(nx, -HALF_WORLD + 4, HALF_WORLD - 4);
+            s.z = THREE.MathUtils.clamp(nz, -HALF_WORLD + 4, HALF_WORLD - 4);
+            s.mesh.userData.parts.hpBar.scale.x = Math.max(0.05, s.hp / s.maxHp);
+            if (s.hp <= 0) {
+              combatGroup.remove(s.mesh);
+              combatState.soldiers.splice(i, 1);
+              slain++;
+              combatState.kills++;
+              combatState.hp = Math.min(combatState.maxHp, combatState.hp + 10);
+            }
+          }
+        }
+        // También daña edificios enemigos cercanos
+        const kg = worldToGrid(kingState.x, kingState.z);
+        const touched = new Set();
+        for (let dz = -2; dz <= 2; dz++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const uid = occupancy.get(tileKey(kg.gx + dx, kg.gz + dz));
+            if (!uid || touched.has(uid)) continue;
+            touched.add(uid);
+            const rec = buildings.get(uid);
+            if (rec && String(rec.bannerColor || '').toLowerCase() !== localCol) {
+              hitAny++;
+              damageBuilding(rec, 26, false);
+            }
+          }
+        }
+        if (hitAny > 0) {
+          audioEngine.playSfx(slain > 0 ? 'city_found' : 'hit');
+          updateCombatHUD();
+          if (slain > 0) showToast(`Soldado enemigo derrotado (+10 vida · Bajas: ${combatState.kills})`);
+        }
+      }
 
       const kingMesh = createKingMesh();
       const horseMesh = createHorseMesh();
@@ -3893,6 +4923,10 @@ git push -u origin main</pre>
 
       function toggleKingMode(force) {
         const next = typeof force === 'boolean' ? force : !kingState.active;
+        if (next && (pvpState.aliveState !== 0 || pvpState.matchEnded)) {
+          showToast(pvpState.aliveState === 2 ? 'Modo Espectador: no puedes activar al Rey' : 'Esperando reaparición de 30s...');
+          return;
+        }
         kingState.active = next;
         document.getElementById('btn-king').classList.toggle('active-gold', next);
         document.getElementById('bottom-dock').classList.toggle('king-active', next);
@@ -3912,11 +4946,30 @@ git push -u origin main</pre>
           camera.fov = 44;
           camera.updateProjectionMatrix();
         }
+        if (networkManager.roomCode) {
+          const fx = next ? (kingState.x / TILE_SIZE + GRID_SIZE / 2 - 0.5) : hoverCell.gx;
+          const fz = next ? (kingState.z / TILE_SIZE + GRID_SIZE / 2 - 0.5) : hoverCell.gz;
+          networkManager.broadcast({
+            type: 'cursor_move',
+            name: localProfile.name,
+            platform: 'WEB',
+            color: localProfile.color,
+            king: next,
+            mounted: kingState.mounted,
+            yaw: kingState.yaw,
+            x: fx, z: fz, gx: Math.round(fx), gz: Math.round(fz)
+          });
+        }
         rebuildGhostMesh();
       }
 
       function toggleHorse() {
+        if (pvpState.aliveState !== 0 || pvpState.matchEnded) {
+          showToast('No puedes montar durante espera o Modo Espectador');
+          return;
+        }
         if (!kingState.active) toggleKingMode(true);
+        if (!kingState.active) return;
         kingState.mounted = !kingState.mounted;
         horseMesh.visible = kingState.mounted;
         document.getElementById('btn-horse').classList.toggle('active-gold', kingState.mounted);
@@ -3999,9 +5052,22 @@ git push -u origin main</pre>
         showToast(`Viajando a ${c.name}`);
       });
 
-      // Menú Archivo (Guardar / Cargar / Exportar / Importar / Limpiar)
+      // Menú Archivo (Guardar .sav / Cargar .sav / Navegador / Exportar .json / Limpiar)
       const fileDrop = document.getElementById('file-dropdown');
       document.getElementById('btn-file-menu').addEventListener('click', () => fileDrop.classList.toggle('open'));
+
+      document.getElementById('btn-export-sav').addEventListener('click', () => {
+        const bytes = networkManager.encodeSavFileBytes();
+        const blob = new Blob([bytes], { type: 'application/octet-stream' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'ReinoDeBolsillo.sav';
+        a.click();
+        URL.revokeObjectURL(a.href);
+        audioEngine.playSfx('city_found');
+        showToast('Partida guardada como ReinoDeBolsillo.sav');
+        fileDrop.classList.remove('open');
+      });
 
       document.getElementById('btn-save').addEventListener('click', () => {
         try {
@@ -4040,19 +5106,38 @@ git push -u origin main</pre>
       document.getElementById('file-import-input').addEventListener('change', (ev) => {
         const f = ev.target.files?.[0];
         if (!f) return;
-        f.text().then((txt) => {
-          networkManager.applyWorldSnapshot(JSON.parse(txt));
-          showToast('Reino importado correctamente');
-        }).catch(() => showToast('Error al leer JSON'));
+        f.arrayBuffer().then((buf) => {
+          const snap = networkManager.parseSavOrJsonBuffer(buf);
+          networkManager.applyWorldSnapshot(snap);
+          if (networkManager.roomCode) {
+            networkManager.broadcast({ type: 'sync_state', snapshot: networkManager.serializeWorldSnapshot() });
+          }
+          dismissStartScreen();
+          audioEngine.playSfx('city_found');
+          showToast(`Partida cargada: ${f.name}`);
+        }).catch(() => showToast('Archivo .sav o .json inválido'));
+        ev.target.value = '';
       });
 
       document.getElementById('btn-clear').addEventListener('click', () => {
+        if (pvpState.aliveState !== 0 || pvpState.matchEnded) {
+          showToast('No puedes limpiar construcciones en Modo Espectador');
+          fileDrop.classList.remove('open');
+          return;
+        }
         clearAllBuildings(false);
         showToast('Construcciones limpiadas');
         fileDrop.classList.remove('open');
       });
 
-      // Pantalla de inicio y Modales Multijugador / GitHub
+      // Pantalla de inicio y Selector de Modo (Pacífico vs Peleas)
+      document.getElementById('btn-mode-peaceful').addEventListener('click', () => setGameMode('peaceful'));
+      document.getElementById('btn-mode-combat').addEventListener('click', () => setGameMode('combat'));
+      document.getElementById('stat-mode').addEventListener('click', () => {
+        setGameMode(combatState.mode === 'combat' ? 'peaceful' : 'combat');
+      });
+      document.getElementById('btn-attack').addEventListener('click', () => performKingAttack());
+
       function syncProfileNames(nameVal) {
         const clean = (nameVal || 'Monarca').trim().slice(0, 16) || 'Monarca';
         localProfile.name = clean;
@@ -4073,7 +5158,19 @@ git push -u origin main</pre>
       document.getElementById('btn-start-solo').addEventListener('click', () => {
         dismissStartScreen();
         audioEngine.playSfx('ui');
-        showToast('Mundo natural 384×384 listo para construir');
+        if (combatState.mode === 'combat') {
+          networkManager.createRoom();
+          networkManager.setSimBot(true);
+          showToast('Multijugador vs IA Rival iniciado · La IA fundará su ciudad y cuarteles');
+        } else {
+          networkManager.leaveRoom(true);
+          setGameMode('peaceful', true);
+          showToast('Modo Pacífico Un Jugador listo para construir');
+        }
+      });
+
+      document.getElementById('btn-start-load-sav').addEventListener('click', () => {
+        document.getElementById('file-import-input').click();
       });
 
       document.getElementById('btn-start-create').addEventListener('click', () => {
@@ -4122,6 +5219,20 @@ git push -u origin main</pre>
       });
       document.getElementById('chk-sim-bot').addEventListener('change', (e) => {
         networkManager.setSimBot(e.target.checked);
+      });
+      document.getElementById('btn-pvp-rematch').addEventListener('click', () => {
+        if (networkManager.ws?.readyState === WebSocket.OPEN) {
+          networkManager.broadcast({ type: 'match_rematch' });
+        } else {
+          networkManager.broadcast({ type: 'match_rematch' });
+          resetPvpState();
+          combatState.hp = combatState.maxHp;
+          updateCombatHUD();
+          updatePvpOverlays();
+        }
+      });
+      document.getElementById('btn-pvp-leave').addEventListener('click', () => {
+        networkManager.leaveRoom();
       });
 
       // Modal GitHub
@@ -4297,7 +5408,15 @@ git push -u origin main</pre>
       }, { passive: false });
 
       function performPrimaryAction() {
-        if (kingState.active || !document.getElementById('start-screen').classList.contains('hidden')) return;
+        if (!document.getElementById('start-screen').classList.contains('hidden')) return;
+        if (pvpState.aliveState !== 0 || pvpState.matchEnded) {
+          showToast(pvpState.aliveState === 2 ? 'Modo Espectador: no puedes construir ni atacar' : 'Esperando reaparición...');
+          return;
+        }
+        if (kingState.active) {
+          if (combatState.mode === 'combat') performKingAttack();
+          return;
+        }
         if (demolishMode) {
           if (hoveredBuildingUid) {
             removeBuildingById(hoveredBuildingUid);
@@ -4336,6 +5455,10 @@ git push -u origin main</pre>
         const k = e.key.toLowerCase();
         keysDown.add(k);
         if (e.key === 'Tab') { e.preventDefault(); togglePhotoMode(); }
+        else if (e.code === 'Space') {
+          e.preventDefault();
+          if (document.getElementById('start-screen').classList.contains('hidden')) performKingAttack();
+        }
         else if (k === 'r') { rotSteps = (rotSteps + 1) % 4; audioEngine.playSfx('rotate'); updateGhostAtCursor(); }
         else if (k === 't') toggleRearTouchpad();
         else if (e.key === 'Escape' || e.key === 'Backspace') {
@@ -4580,17 +5703,22 @@ git push -u origin main</pre>
         camState.target.lerp(new THREE.Vector3(kingState.x, groundY + 1.4, kingState.z), Math.min(1, dt * 8));
         if (networkManager.roomCode) {
           const now = performance.now();
-          if (now - lastCursorSentAt > 120) {
+          if (now - lastCursorSentAt > 90) {
             lastCursorSentAt = now;
-            const kg = worldToGrid(kingState.x, kingState.z);
+            const fx = kingState.x / TILE_SIZE + GRID_SIZE / 2 - 0.5;
+            const fz = kingState.z / TILE_SIZE + GRID_SIZE / 2 - 0.5;
             networkManager.broadcast({
               type: 'cursor_move',
               name: localProfile.name,
               platform: 'WEB',
               color: localProfile.color,
               king: true,
-              gx: kg.gx,
-              gz: kg.gz
+              mounted: kingState.mounted,
+              yaw: kingState.yaw,
+              x: fx,
+              z: fz,
+              gx: Math.round(fx),
+              gz: Math.round(fz)
             });
           }
         }
@@ -4663,6 +5791,266 @@ git push -u origin main</pre>
         skyDome.position.copy(camState.target);
       }
 
+      function updateCombatSimulation(dt, t) {
+        if (combatState.swingTimer > 0) {
+          combatState.swingTimer = Math.max(0, combatState.swingTimer - dt);
+          const kp = kingMesh.userData.parts;
+          const p = 1 - combatState.swingTimer / 0.28;
+          kp.armR.rotation.x = -Math.PI * 0.65 * Math.sin(p * Math.PI);
+          swordSlashRing.visible = kingState.active;
+          if (kingState.active) {
+            const ky = sampleTerrainHeightAtWorld(kingState.x, kingState.z);
+            swordSlashRing.position.set(kingState.x, ky + 0.35, kingState.z);
+            swordSlashRing.scale.setScalar(0.65 + p * 0.9);
+            swordSlashRing.material.opacity = Math.max(0, 1 - p);
+          }
+        } else {
+          swordSlashRing.visible = false;
+        }
+
+        // Cuenta atrás local suave de 30s / verificación de Centros Urbanos en PvP real
+        if (isRealPvpActive() && !pvpState.matchEnded && pvpState.aliveState === 1) {
+          if (networkManager.ws?.readyState === WebSocket.OPEN) {
+            pvpState.respawnSec = Math.max(0, (pvpState.respawnDeadline - performance.now()) / 1000);
+          } else {
+            const tcs = countLocalTownCenters();
+            if (tcs <= 0) {
+              pvpState.aliveState = 2;
+              pvpState.respawnSec = 0;
+              networkManager.broadcast({ type: 'pvp_player_state', playerId: localProfile.id, hp: 0, aliveState: 2, respawnSec: 0, king: false });
+              evaluateBcMatchEnd();
+            } else {
+              pvpState.respawnSec = Math.max(0, (pvpState.respawnDeadline - performance.now()) / 1000);
+              if (pvpState.respawnSec <= 0) {
+                const tc = findFirstLocalTownCenter();
+                const w = tc ? gridToWorld(tc.gx, Math.min(GRID_SIZE - 2, tc.gz + 2)) : { x: 0, z: 0 };
+                pvpState.aliveState = 0;
+                combatState.hp = 100;
+                kingState.x = w.x;
+                kingState.z = w.z;
+                toggleKingMode(true);
+                networkManager.broadcast({ type: 'pvp_player_state', playerId: localProfile.id, hp: 100, aliveState: 0, respawnSec: 0, king: true });
+                updateCombatHUD();
+                showToast('¡Tu Rey ha reaparecido en tu Centro Urbano!');
+              }
+            }
+          }
+          updatePvpOverlays();
+        }
+
+        const onStart = !document.getElementById('start-screen').classList.contains('hidden');
+        if (combatState.mode !== 'combat' || !networkManager.isMultiplayerActive() || onStart) {
+          if (combatState.soldiers.length > 0 || combatState.bolts.length > 0) clearSoldiersAndBolts();
+          return;
+        }
+
+        const localCol = String(localProfile.color || '').toLowerCase();
+
+        // 1. Generar tropas exclusivamente desde edificios militares (Cuartel, Galería de Tiro, Castillo)
+        combatState.spawnTimer -= dt;
+        if (combatState.spawnTimer <= 0) {
+          combatState.spawnTimer = 2.4;
+          if (combatState.soldiers.length < 36) {
+            buildings.forEach((b) => {
+              if (combatState.soldiers.length >= 36) return;
+              if (b.type !== 'barracks' && b.type !== 'archery' && b.type !== 'castle') return;
+              const cap = b.type === 'barracks' ? 3 : 2;
+              const existing = combatState.soldiers.filter((s) => s.homeUid === b.uid).length;
+              if (existing >= cap) return;
+
+              const ang = Math.random() * Math.PI * 2;
+              const bw = gridToWorld(b.gx, b.gz);
+              const off = (b.size === 2 ? TILE_SIZE * 0.5 : 0);
+              const sx = THREE.MathUtils.clamp(bw.x + off + Math.cos(ang) * 2.4, -HALF_WORLD + 6, HALF_WORLD - 6);
+              const sz = THREE.MathUtils.clamp(bw.z + off + Math.sin(ang) * 2.4, -HALF_WORLD + 6, HALF_WORLD - 6);
+              const g = worldToGrid(sx, sz);
+              if (inBounds(g.gx, g.gz) && terrainType[g.gz][g.gx] !== 'water') {
+                const variant = b.type === 'archery' ? 1 : (b.type === 'castle' ? 2 : 0);
+                const maxHp = variant === 2 ? 75 : (variant === 1 ? 40 : 54);
+                const color = String(b.bannerColor || '#285da8').toLowerCase();
+                const mesh = createSoldierMesh(color, variant);
+                mesh.position.set(sx, sampleTerrainHeightAtWorld(sx, sz), sz);
+                combatGroup.add(mesh);
+                combatState.soldiers.push({
+                  mesh, x: sx, z: sz,
+                  homeX: bw.x + off, homeZ: bw.z + off,
+                  homeUid: b.uid, color, variant,
+                  hp: maxHp, maxHp,
+                  speed: variant === 1 ? 4.4 : (variant === 2 ? 3.8 : 4.2),
+                  range: variant === 1 ? 9.5 : 2.1,
+                  atkDmg: variant === 2 ? 15 : (variant === 1 ? 10 : 12),
+                  atkCd: 0.4, phase: Math.random() * 6
+                });
+              }
+            });
+          }
+        }
+
+        // 2. Torres y Castillos disparan solo contra soldados de facción rival
+        combatState.towerTimer -= dt;
+        if (combatState.towerTimer <= 0 && combatState.soldiers.length > 0) {
+          combatState.towerTimer = 1.35;
+          buildings.forEach((b) => {
+            if (b.type !== 'tower' && b.type !== 'castle') return;
+            const bCol = String(b.bannerColor || '').toLowerCase();
+            const bw = gridToWorld(b.gx, b.gz);
+            const range = b.type === 'castle' ? 22 : 16;
+            const target = combatState.soldiers.find((s) => s.color !== bCol && Math.hypot(s.x - bw.x, s.z - bw.z) <= range);
+            if (target) {
+              const by = sampleTerrainHeightAtWorld(bw.x, bw.z) + (b.type === 'castle' ? 3.8 : 3.0);
+              const bolt = new THREE.Mesh(
+                new THREE.SphereGeometry(0.18, 6, 6),
+                new THREE.MeshBasicMaterial({ color: 0xffd25a })
+              );
+              bolt.position.set(bw.x, by, bw.z);
+              combatGroup.add(bolt);
+              combatState.bolts.push({ mesh: bolt, target, dmg: b.type === 'castle' ? 20 : 13, speed: 24 });
+            }
+          });
+        }
+
+        // 3. Proyectiles en vuelo
+        for (let i = combatState.bolts.length - 1; i >= 0; i--) {
+          const bl = combatState.bolts[i];
+          const idxS = combatState.soldiers.indexOf(bl.target);
+          if (idxS < 0) {
+            combatGroup.remove(bl.mesh);
+            combatState.bolts.splice(i, 1);
+            continue;
+          }
+          const ty = sampleTerrainHeightAtWorld(bl.target.x, bl.target.z) + 0.9;
+          const dx = bl.target.x - bl.mesh.position.x;
+          const dy = ty - bl.mesh.position.y;
+          const dz = bl.target.z - bl.mesh.position.z;
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist < 0.65) {
+            bl.target.hp -= bl.dmg;
+            bl.target.mesh.userData.parts.hpBar.scale.x = Math.max(0.05, bl.target.hp / bl.target.maxHp);
+            audioEngine.playSfx('hit');
+            if (bl.target.hp <= 0) {
+              if (bl.target.color !== localCol) combatState.kills++;
+              combatGroup.remove(bl.target.mesh);
+              combatState.soldiers.splice(idxS, 1);
+              updateCombatHUD();
+            }
+            combatGroup.remove(bl.mesh);
+            combatState.bolts.splice(i, 1);
+          } else {
+            const step = bl.speed * dt;
+            bl.mesh.position.x += (dx / dist) * step;
+            bl.mesh.position.y += (dy / dist) * step;
+            bl.mesh.position.z += (dz / dist) * step;
+          }
+        }
+
+        // 4. IA de Soldados (duelo entre facciones, asedio a edificios y patrulla)
+        for (let i = combatState.soldiers.length - 1; i >= 0; i--) {
+          const s = combatState.soldiers[i];
+          if (s.atkCd > 0) s.atkCd -= dt;
+
+          let tx = s.homeX + Math.cos(t * 0.6 + s.phase) * 3.5;
+          let tz = s.homeZ + Math.sin(t * 0.6 + s.phase) * 3.5;
+          let targetSoldier = null;
+          let targetBuilding = null;
+          let targetKing = false;
+          let bestD = Infinity;
+
+          for (const other of combatState.soldiers) {
+            if (other.color === s.color) continue;
+            const d = Math.hypot(other.x - s.x, other.z - s.z);
+            if (d < bestD) {
+              bestD = d; tx = other.x; tz = other.z;
+              targetSoldier = other; targetBuilding = null; targetKing = false;
+            }
+          }
+
+          if (kingState.active && s.color !== localCol) {
+            const dk = Math.hypot(kingState.x - s.x, kingState.z - s.z);
+            if (dk < bestD && dk < 28) {
+              bestD = dk; tx = kingState.x; tz = kingState.z;
+              targetSoldier = null; targetBuilding = null; targetKing = true;
+            }
+          }
+
+          if (!targetSoldier && !targetKing) {
+            buildings.forEach((b) => {
+              if (String(b.bannerColor || '').toLowerCase() === s.color) return;
+              const bw = gridToWorld(b.gx, b.gz);
+              const off = b.size === 2 ? TILE_SIZE * 0.5 : 0;
+              const bx = bw.x + off, bz = bw.z + off;
+              const d = Math.hypot(bx - s.x, bz - s.z);
+              if (d < bestD) {
+                bestD = d; tx = bx; tz = bz;
+                targetBuilding = b;
+              }
+            });
+          }
+
+          const dx = tx - s.x;
+          const dz = tz - s.z;
+          const dist = Math.hypot(dx, dz);
+          const stopDist = (targetSoldier || targetBuilding || targetKing) ? s.range : 0.7;
+
+          if (dist > stopDist) {
+            const nx = s.x + (dx / dist) * s.speed * dt;
+            const nz = s.z + (dz / dist) * s.speed * dt;
+            const g = worldToGrid(nx, nz);
+            if (inBounds(g.gx, g.gz) && terrainType[g.gz][g.gx] !== 'water') {
+              s.x = nx; s.z = nz;
+            }
+            s.mesh.rotation.y = Math.atan2(dx, dz);
+            const sw = Math.sin(t * 10 + s.phase) * 0.55;
+            const sp = s.mesh.userData.parts;
+            sp.legL.rotation.x = sw; sp.legR.rotation.x = -sw;
+            sp.armL.rotation.x = -sw * 0.7; sp.armR.rotation.x = sw * 0.7;
+          } else if (s.atkCd <= 0) {
+            s.mesh.rotation.y = Math.atan2(dx, dz);
+            s.atkCd = s.variant === 1 ? 1.35 : 1.05;
+            if (targetSoldier) {
+              if (s.variant === 1) {
+                const bolt = new THREE.Mesh(
+                  new THREE.SphereGeometry(0.14, 5, 5),
+                  new THREE.MeshBasicMaterial({ color: 0xf4e8c0 })
+                );
+                bolt.position.set(s.x, sampleTerrainHeightAtWorld(s.x, s.z) + 1.0, s.z);
+                combatGroup.add(bolt);
+                combatState.bolts.push({ mesh: bolt, target: targetSoldier, dmg: s.atkDmg, speed: 20 });
+              } else {
+                targetSoldier.hp -= s.atkDmg;
+                targetSoldier.mesh.userData.parts.hpBar.scale.x = Math.max(0.05, targetSoldier.hp / targetSoldier.maxHp);
+                if (targetSoldier.hp <= 0) {
+                  if (targetSoldier.color !== localCol) combatState.kills++;
+                  const rmIdx = combatState.soldiers.indexOf(targetSoldier);
+                  combatGroup.remove(targetSoldier.mesh);
+                  if (rmIdx >= 0) combatState.soldiers.splice(rmIdx, 1);
+                  if (rmIdx < i) i--;
+                  updateCombatHUD();
+                }
+              }
+            } else if (targetKing && kingState.active) {
+              combatState.hp = Math.max(0, combatState.hp - s.atkDmg);
+              audioEngine.playSfx('hurt');
+              if (combatState.hp <= 0) {
+                if (isRealPvpActive() && pvpState.aliveState === 0 && !pvpState.matchEnded) {
+                  if (networkManager.ws?.readyState === WebSocket.OPEN) {
+                    networkManager.broadcast({ type: 'pvp_self_dead', killerName: 'Soldados enemigos' });
+                  } else {
+                    handleLocalBcPvpDeath('Soldados enemigos');
+                  }
+                } else {
+                  combatState.hp = combatState.maxHp;
+                  showToast('El Rey se ha replegado (Salud restaurada)');
+                }
+              }
+              updateCombatHUD();
+            } else if (targetBuilding) {
+              damageBuilding(targetBuilding, s.atkDmg, false);
+            }
+          }
+          s.mesh.position.set(s.x, sampleTerrainHeightAtWorld(s.x, s.z), s.z);
+        }
+      }
+
       // Inicialización limpia: mundo natural 384×384 (sin ciudades ni edificios)
       buildEmptyBiomeWorld();
       renderColorPickers('start-colors');
@@ -4671,6 +6059,7 @@ git push -u origin main</pre>
       rebuildGhostMesh();
       refreshCities();
       updateStatsHUD();
+      updateCombatHUD();
       networkManager.updateUI();
 
       let lastTime = performance.now();
@@ -4702,6 +6091,7 @@ git push -u origin main</pre>
         }
 
         updateVillagers(dt, t);
+        updateCombatSimulation(dt, t);
         updateCamera(dt, t);
         networkManager.projectLabels();
 
