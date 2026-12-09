@@ -379,6 +379,79 @@ inline void drawKingAndHorse3D(const Renderer3D& r, float wx, float groundY, flo
 }
 
  
+// Military units and combat feedback used by the Vita renderer.
+inline void drawBuildingHpBar3D(const Renderer3D& r, float x, float groundY, float z,
+                                int hp, int maxHp, uint8_t colorIdx) {
+  if (maxHp <= 0) return;
+  const float ratio = std::clamp((float)hp / (float)maxHp, 0.0f, 1.0f);
+  const float y = groundY + 1.85f;
+  const ColorRGB faction = getPlayerBannerColor(colorIdx);
+  r.drawBox({x, y, z}, 0.92f, 0.095f, 0.10f, 0.0f, {38, 30, 28});
+  if (ratio > 0.0f) {
+    r.drawBox({x - 0.46f + 0.46f * ratio, y + 0.012f, z - 0.006f},
+              0.90f * ratio, 0.055f, 0.075f, 0.0f,
+              ratio > 0.55f ? ColorRGB{72, 196, 86} :
+              ratio > 0.25f ? ColorRGB{232, 174, 54} : ColorRGB{218, 66, 54});
+  }
+  r.drawBox({x, y - 0.065f, z}, 0.12f, 0.035f, 0.035f, 0.0f, faction);
+}
+
+inline void drawSoldier3D(const Renderer3D& r, const Soldier& s, float groundY,
+                          uint8_t playerColor) {
+  const ColorRGB faction = getPlayerBannerColor(s.factionColor);
+  const ColorRGB enemyTint = (s.hitFlash > 0.0f) ? ColorRGB{255, 232, 220} : faction;
+  const ColorRGB steel{184, 194, 208};
+  const ColorRGB darkIron{64, 70, 82};
+  const ColorRGB skin{232, 190, 154};
+  const float bob = std::fabs(std::sin(s.phase)) * 0.035f;
+  const Vec3 base{s.x, groundY + bob, s.z};
+  const float yaw = s.yaw;
+  const float stride = std::sin(s.phase) * 0.075f;
+
+  r.drawBox({s.x, groundY + 0.045f, s.z}, 0.34f, 0.07f, 0.34f, 0.0f,
+            s.factionColor == (playerColor % 6) ? ColorRGB{196, 166, 88} : ColorRGB{92, 54, 42});
+  r.drawBox(Renderer3D::rotLocal(base, -0.075f, 0.15f, stride, std::cos(yaw), std::sin(yaw)),
+            0.09f, 0.28f, 0.10f, yaw, darkIron);
+  r.drawBox(Renderer3D::rotLocal(base, 0.075f, 0.15f, -stride, std::cos(yaw), std::sin(yaw)),
+            0.09f, 0.28f, 0.10f, yaw, darkIron);
+  r.drawBox({s.x, groundY + 0.37f + bob, s.z}, 0.25f, 0.30f, 0.18f, yaw, enemyTint);
+  r.drawBox({s.x, groundY + 0.57f + bob, s.z}, 0.16f, 0.16f, 0.16f, yaw, skin);
+  r.drawBox({s.x, groundY + 0.67f + bob, s.z}, 0.20f, 0.055f, 0.20f, yaw, steel);
+  r.drawBox(Renderer3D::rotLocal(base, -0.19f, 0.39f, 0.02f, std::cos(yaw), std::sin(yaw)),
+            0.075f, 0.24f, 0.075f, yaw, enemyTint);
+
+  if (s.variant == 1) {
+    r.drawOrientedBox(Renderer3D::rotLocal(base, 0.20f, 0.42f, 0.16f,
+                                           std::cos(yaw), std::sin(yaw)),
+                      0.045f, 0.36f, 0.045f, 0.92f, yaw, {126, 82, 42});
+    r.drawBox(Renderer3D::rotLocal(base, 0.20f, 0.61f, 0.31f,
+                                   std::cos(yaw), std::sin(yaw)),
+              0.055f, 0.055f, 0.055f, yaw, {218, 194, 132});
+  } else {
+    r.drawOrientedBox(Renderer3D::rotLocal(base, 0.20f, 0.43f, 0.12f,
+                                           std::cos(yaw), std::sin(yaw)),
+                      0.045f, 0.39f, 0.055f, 0.62f, yaw,
+                      s.variant == 2 ? ColorRGB{238, 202, 92} : steel);
+    r.drawBox(Renderer3D::rotLocal(base, 0.20f, 0.25f, 0.12f,
+                                   std::cos(yaw), std::sin(yaw)),
+              0.10f, 0.045f, 0.10f, yaw, {136, 94, 48});
+  }
+  if (s.hp < s.maxHp) drawBuildingHpBar3D(r, s.x, groundY + 0.12f, s.z, s.hp, s.maxHp, s.factionColor);
+}
+
+inline void drawKingSwordSlash3D(const Renderer3D& r, float x, float groundY, float z,
+                                 float yaw, float swingTimer) {
+  if (swingTimer <= 0.0f) return;
+  const float progress = std::clamp(swingTimer / 0.28f, 0.0f, 1.0f);
+  const float arc = (1.0f - progress) * 1.35f - 0.675f;
+  const float slashYaw = yaw + arc;
+  const float sx = x + std::sin(slashYaw) * 0.92f;
+  const float sz = z + std::cos(slashYaw) * 0.92f;
+  const float sy = groundY + 0.88f + (1.0f - progress) * 0.18f;
+  r.drawOrientedBox({sx, sy, sz}, 0.075f, 0.075f, 1.02f,
+                    -0.20f, slashYaw, {246, 224, 142});
+}
+
 // 3D floating teammate beacon for multiplayer.
 inline void drawTeammateMarker3D(const Renderer3D& r, const PeerMarker& peer, float groundY, float timeSec) {
   if (!peer.active) return;
