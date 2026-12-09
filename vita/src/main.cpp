@@ -740,7 +740,7 @@ int main() {
       }
 
       // Left Stick
-      float lx = applyStickCurve(ctrl.lx);
+      float lx = -applyStickCurve(ctrl.lx); // Vita horizontal axis corrected: right input moves world-right.
       float ly = applyStickCurve(ctrl.ly);
 
       if (kingMode) {
